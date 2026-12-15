@@ -19,7 +19,7 @@ def bake(path,out):
     materials={}
     for p in prims:
         mat=d['materials'][p['material']];name=mat.get('name','')
-        if name in ('Mouth','Teeth','Tongue','Skin details','Eyebrows','Eyelashes','Buzz cut'):continue
+        if name in ('Mouth','Teeth','Tongue','Skin details','Eyebrows','Eyelashes','Buzz cut','Gunmetal','Polymer'):continue
         assert p['attributes']==a and p.get('mode',4)==4
         key=p['material'];idx=acc(p['indices']).ravel();assert idx.max()<len(pos) and len(idx)%3==0
         if key not in materials:materials[key]=[]
@@ -36,7 +36,7 @@ def bake(path,out):
         tex=pbr.get('baseColorTexture');filename=None
         if tex:
             im=d['images'][d['textures'][tex['index']]['source']]
-            image=Image.open(io.BytesIO(view(im['bufferView']))).convert('RGB');image.thumbnail((512,512),Image.Resampling.LANCZOS)
+            image=Image.open(io.BytesIO(view(im['bufferView']))).convert('RGB');image.thumbnail((1024,1024),Image.Resampling.LANCZOS)
             image=Image.fromarray(np.clip(np.asarray(image,dtype=np.float32)*np.array(color[:3]),0,255).astype(np.uint8))
             filename=n+'.jpg';image.save(out/filename,quality=90)
         specs.append({'indices':n+'.idx','count':len(idx),'texture':filename,'color':color})
@@ -68,9 +68,10 @@ def bake(path,out):
             m=matrices[joints[:,k]];w=weights[:,k,None];p+=w*(np.einsum('nij,nj->ni',m[:,:3,:3],pos)+m[:,:3,3]);n+=w*np.einsum('nij,nj->ni',m[:,:3,:3],normal)
         n/=np.maximum(np.linalg.norm(n,axis=1,keepdims=True),1e-8)
         p[:,[0,2]]*=-1;n[:,[0,2]]*=-1
-        return p,n
+        hand=resolve(next(i for i,node in enumerate(nodes) if node.get('name')=='RightHand'))[:3,3].copy();hand[[0,2]]*=-1
+        return p,n,hand
     clips={}; frames=[]
-    for clip,name,num in [('idle','Rifle idle (low ready)',2),('walk','Rifle walk (aiming)',6),('run','Rifle run',6)]:
+    for clip,name,num in [('idle','Idle',4),('walk','Walk',12),('run','Run',12),('armedIdle','Rifle idle (low ready)',4),('armedWalk','Rifle walk (aiming)',12),('armedRun','Rifle run',12),('fire','Rifle fire (single)',6),('reload','Rifle reload',18)]:
         anim=next(x for x in d['animations'] if x['name']==name);channels=[];duration=0
         for c in anim['channels']:
             field=c['target']['path']
@@ -79,15 +80,16 @@ def bake(path,out):
             times=acc(s['input']).ravel();values=acc(s['output']);duration=max(duration,float(times[-1]));channels.append((c['target']['node'],field,times,values))
         entries=[]
         for i in range(num):
-            p,n=get_frame(channels,duration*i/num);frames.append((p,n));entries.append(f'{clip}{i}.bin')
+            p,n,hand=get_frame(channels,duration*i/num);frames.append((p,n,hand));entries.append(f'{clip}{i}.bin')
         clips[clip]={'duration':max(.1,duration),'frames':entries}
     floor=float(frames[0][0][:,1].min());height=float(frames[0][0][:,1].max()-floor);scale=1.78/height
     assert .9<height<2.3,(height,floor)
-    for file,(p,n) in zip([x for clip in clips.values() for x in clip['frames']],frames):
-        p[:,1]-=floor;p*=scale
+    anchors={}
+    for file,(p,n,hand) in zip([x for clip in clips.values() for x in clip['frames']],frames):
+        p[:,1]-=floor;p*=scale;hand[1]-=floor;hand*=scale;anchors[file]=hand.tolist()
         assert np.isfinite(p).all() and np.isfinite(n).all() and abs(p).max()<4
         write(file,np.concatenate([p,n],axis=1).astype('<f4'))
-    meta={'version':1,'vertexCount':len(pos),'triangles':len(allidx)//3,'materials':specs,'clips':clips}
+    meta={'version':1,'vertexCount':len(pos),'triangles':len(allidx)//3,'materials':specs,'clips':clips,'anchors':anchors}
     (out/'mesh.json').write_text(json.dumps(meta,separators=(',',':')))
     print(path.name, len(pos),'vertices',len(allidx)//3,'triangles',len(frames),'frames',sum(x.stat().st_size for x in out.iterdir()),'bytes')
 def main():

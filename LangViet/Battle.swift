@@ -46,6 +46,9 @@ final class Fighter {
     let name: String
     private var visual:RealActor?
     private let proxy=SCNNode()
+    private let held=SCNNode()
+    var armor:Float=0; var helmet:Float=0
+    var botWeapon:Int?; var botAmmo=0; var lootThink:Float=0
     let modelKey:String
     var hasHDVisual:Bool { visual != nil }
     weak var opponent:Fighter?
@@ -91,12 +94,8 @@ final class Fighter {
             place(block(0.14,0.32,0.14,skin,chamfer:0.035),arm,0,-0.37,-0.04)
             arm.eulerAngles.x = 0.95
         }
-        let gun=SCNNode(); let steel=rgb(0.11,0.13,0.13)
-        place(block(0.105,0.16,0.54,steel,chamfer:0.015),gun,0,0,0)
-        place(block(0.07,0.07,0.39,steel),gun,0,0.02,-0.43)
-        place(block(0.13,0.09,0.26,rgb(0.29,0.20,0.12)),gun,0,0.02,0.36)
-        place(block(0.08,0.20,0.13,steel),gun,0,-0.13,0.015)
-        place(gun,torso,0.19,0.17,-0.48)
+        place(held,torso,0.19,0.17,-0.48)
+        held.isHidden=true
         node.position=vec(p)
     }
     func setHDVisual(_ enabled:Bool) {
@@ -104,11 +103,20 @@ final class Fighter {
         if enabled {
             guard visual==nil,alive,let actor=RealArt.borrowBot(modelKey) else{return}
             visual=actor; proxy.isHidden=true; node.addChildNode(actor.node)
+            actor.equip(botWeapon)
         } else if let actor=visual {
             visual=nil
             RealArt.recycleBot(actor,key:modelKey)
             proxy.isHidden=false
         }
+    }
+    func equip(_ index:Int?) {
+        held.childNodes.forEach{$0.removeFromParentNode()}
+        if let i=index { held.addChildNode(WeaponArt.node(i)); held.isHidden=false }
+        else { held.isHidden=true }
+        visual?.equip(index)
+        leftArm.eulerAngles.x=index==nil ? 0.08 : 0.95
+        rightArm.eulerAngles.x=index==nil ? 0.08 : 0.95
     }
     func animate(dt: Float,speed: Float) {
         node.position=vec(p); node.eulerAngles.y = -yaw
@@ -123,17 +131,88 @@ final class Fighter {
     func fall() { node.runAction(.sequence([.group([.rotateTo(x: .pi/2,y:CGFloat(-yaw),z:0,duration:0.28,usesShortestUnitArc:true),.moveBy(x:0,y:0.15,z:0,duration:0.28)]),.wait(duration:1.8),.fadeOut(duration:0.5),.removeFromParentNode()])) }
 }
 
+// Original fictional weapon families and game-only balancing.
 struct Gun {
-    let name: String; let capacity: Int; let damage: Float; let interval: Float; let range: Float; let spread: Float
+    let name:String; let category:String; let ammo:Int; let capacity:Int
+    let damage:Float; let interval:Float; let range:Float; let spread:Float
+}
+enum Arsenal {
+    static let guns=[
+        Gun(name:"VT-31",category:"Súng trường",ammo:0,capacity:30,damage:26,interval:0.125,range:65,spread:0.024),
+        Gun(name:"SM-9",category:"Tiểu liên",ammo:1,capacity:35,damage:17,interval:0.085,range:36,spread:0.035),
+        Gun(name:"DX-7",category:"Bắn tỉa",ammo:2,capacity:5,damage:72,interval:0.85,range:105,spread:0.008),
+        Gun(name:"SG-12",category:"Shotgun",ammo:3,capacity:5,damage:65,interval:0.65,range:19,spread:0.075),
+        Gun(name:"P-06",category:"Súng ngắn",ammo:1,capacity:12,damage:20,interval:0.28,range:26,spread:0.045),
+        Gun(name:"MR-18",category:"Bán tự động",ammo:0,capacity:15,damage:40,interval:0.31,range:86,spread:0.015)
+    ]
+    static let ammoNames=["Đạn trường","Đạn nhẹ","Đạn tỉa","Đạn shotgun"]
+    static let empty=Gun(name:"TAY KHÔNG",category:"Chưa có vũ khí",ammo:0,capacity:0,damage:0,interval:1,range:0,spread:0)
+    static func label(_ kind:Int)->String {
+        if (2...7).contains(kind) { return guns[kind-2].name+" • "+guns[kind-2].category }
+        switch kind {
+        case 0:return ammoNames[0]
+        case 1:return "Túi cứu thương"
+        case 8:return "Giáp cấp 1"
+        case 9:return "Mũ bảo hộ"
+        case 10:return "Ba lô"
+        case 11:return ammoNames[1]
+        case 12:return ammoNames[2]
+        case 13:return ammoNames[3]
+        default:return "Vật phẩm"
+        }
+    }
+    static func ammoKind(_ ammo:Int)->Int { [0,11,12,13][ammo] }
+    static func ammoIndex(_ kind:Int)->Int? { [0,11,12,13].firstIndex(of:kind) }
+}
+enum WeaponArt {
+    private static var templates=[Int:SCNNode]()
+    static func node(_ index:Int)->SCNNode {
+        if let n=templates[index] {return n.clone()}
+        let n=SCNNode()
+        let dark=rgb(0.13,0.15,0.16),steel=rgb(0.27,0.30,0.30),poly=rgb(0.23,0.25,0.20),wood=rgb(0.36,0.22,0.11)
+        let lengths:[CGFloat]=[0.75,0.46,0.98,0.82,0.25,0.88]
+        let l=lengths[index]
+        place(block(0.09,0.13,l*0.52,steel,chamfer:0.012),n,0,0,-Float(l)*0.05)
+        place(block(0.11,0.10,l*0.28,index==3 ? wood:poly,chamfer:0.013),n,0,0,-Float(l)*0.33)
+        let barrel=SCNCylinder(radius:index==3 ? 0.025:0.015,height:l*0.30)
+        barrel.radialSegmentCount=10;barrel.materials=[solid(dark)]
+        let barrelNode=SCNNode(geometry:barrel);barrelNode.eulerAngles.x = .pi/2
+        place(barrelNode,n,0,0.025,-Float(l)*0.54)
+        place(block(0.075,0.16,0.075,dark,chamfer:0.01),n,0,-0.09,0.10)
+        if index != 4 {
+            place(block(0.085,0.11,l*0.24,index==3 ? wood:poly,chamfer:0.02),n,0,0.015,Float(l)*0.36)
+            if index != 3 {place(block(0.065,0.18,0.13,dark,chamfer:0.015),n,0,-0.13,-0.05)}
+        }
+        if index==2 || index==5 {
+            let optic=SCNCylinder(radius:0.035,height:0.19);optic.radialSegmentCount=12;optic.materials=[solid(dark)]
+            let on=SCNNode(geometry:optic);on.eulerAngles.x = .pi/2;place(on,n,0,0.105,-0.02)
+        } else {
+            place(block(0.035,0.04,0.03,dark),n,0,0.08,-Float(l)*0.38)
+        }
+        templates[index]=n;return n.clone()
+    }
 }
 final class Loot {
-    let node: SCNNode; let p: P; let kind: Int
-    init(p:P,kind:Int) {
-        self.p=p; self.kind=kind
-        node=block(0.70,0.36,0.53,kind==0 ? rgb(0.78,0.61,0.17) : rgb(0.24,0.63,0.36),chamfer:0.08)
-        node.position=vec(p,0.25)
-        let strap=block(0.19,0.37,0.55,kind==0 ? rgb(0.28,0.25,0.16) : .white); place(strap,node,0,0,0)
-        node.runAction(.repeatForever(.sequence([.moveBy(x:0,y:0.09,z:0,duration:0.65),.moveBy(x:0,y:-0.09,z:0,duration:0.65)])))
+    let node=SCNNode();let p:P;let kind:Int;let amount:Int
+    init(p:P,kind:Int,amount:Int=0) {
+        self.p=p;self.kind=kind
+        self.amount=amount>0 ? amount : (Arsenal.ammoIndex(kind) != nil ? (kind==12 ? 10:kind==13 ? 12:30):1)
+        if (2...7).contains(kind) {
+            let model=WeaponArt.node(kind-2);model.eulerAngles.y=Float.random(in:0...6.28)
+            place(model,node,0,0.12,0)
+        } else {
+            let color:UIColor=kind==1 ? rgb(0.88,0.87,0.82):kind==8 || kind==9 ? rgb(0.32,0.40,0.29):kind==10 ? rgb(0.43,0.31,0.19):rgb(0.72,0.55,0.23)
+            place(block(0.43,0.19,0.33,color,chamfer:0.025),node,0,0.12,0)
+            if kind==1 {
+                place(block(0.26,0.016,0.075,rgb(0.74,0.13,0.10)),node,0,0.226,0)
+                place(block(0.075,0.017,0.22,rgb(0.74,0.13,0.10)),node,0,0.227,0)
+            } else {place(block(0.06,0.205,0.35,rgb(0.20,0.23,0.19)),node,0,0.12,0)}
+        }
+        // A subtle ground outline shows interactable loot; not floating cubes.
+        let ring=SCNTorus(ringRadius:0.38,pipeRadius:0.012);ring.ringSegmentCount=24;ring.pipeSegmentCount=4
+        ring.materials=[solid(rgb(0.90,0.76,0.30),emission:rgb(0.30,0.21,0.05))]
+        place(SCNNode(geometry:ring),node,0,0.035,0)
+        node.position=vec(p)
     }
 }
 
@@ -144,14 +223,35 @@ final class Battle {
     let worldHalf:Float=160
     var recoil:Float=0
     private var hdRefresh:Float=0.5
-    let guns=[Gun(name:"VT-31",capacity:30,damage:26,interval:0.125,range:62,spread:0.023),Gun(name:"SM-9",capacity:45,damage:17,interval:0.085,range:35,spread:0.036),Gun(name:"DX-7",capacity:10,damage:55,interval:0.48,range:90,spread:0.009)]
-    var weapon=0; var magazines=[30,45,10]; var reserves=[120,135,40]; var meds=2
-    var kills=0; var elapsed:Float=0; var zoneRadius:Float=150; var zoneCenter=P.zero; var zoneStage=0; var zoneTime:Float=40
+    let guns=Arsenal.guns
+    var weapon:Int?;var ownedWeapons=[Int]()
+    var magazines=Array(repeating:0,count:Arsenal.guns.count)
+    var reserves=Array(repeating:0,count:4)
+    var meds=0;var backpack=false
+    var ammoInMag:Int {weapon.map{magazines[$0]} ?? 0}
+    var ammoReserve:Int {weapon.map{reserves[guns[$0].ammo]} ?? 0}
+    var inventoryText:String {
+        let slots=ownedWeapons.map{guns[$0].name}.joined(separator:" / ")
+        return (slots.isEmpty ? "Chưa có súng":slots)+"  •  Giáp "+String(Int(player.armor))+"  •  Mũ "+String(Int(player.helmet))+(backpack ? "  •  Ba lô":"")
+    }
+    var nearLoot:Loot? {
+        loot.filter{ item in
+            if (2...7).contains(item.kind) && ownedWeapons.contains(item.kind-2) {return false}
+            let delta=item.p-player.p,d=delta.length
+            return d<=2.8 && (d<0.4 || visibleDistance(player.p,delta.normalized,d)>=d-0.25)
+        }.min{($0.p-player.p).length<($1.p-player.p).length}
+    }
+    var pickupText:String {
+        guard let l=nearLoot else{return ""}
+        if (2...7).contains(l.kind),ownedWeapons.count>=2,!ownedWeapons.contains(l.kind-2) {return "ĐỔI: "+Arsenal.label(l.kind)}
+        return "NHẶT: "+Arsenal.label(l.kind)+(Arsenal.ammoIndex(l.kind) != nil ? " ×\(l.amount)":"")
+    }
+    var kills=0; var elapsed:Float=0; var zoneRadius:Float=150; var zoneCenter=P.zero; var zoneStage=0; var zoneTime:Float=75
     var stamina:Float=100; var yaw:Float=0; var pitch:Float=0.04; var cameraReady=false; var fireTimer:Float=0; var reloadTimer:Float=0; var hitFlash:Float=0; var hurtFlash:Float=0
-    var notice="Sinh tồn đến cuối cùng!"; var noticeTimer:Float=4; var result:String?; var outside=false
+    var notice="Tìm súng và đạn trong làng!"; var noticeTimer:Float=7; var result:String?; var outside=false
     private let ring=SCNNode(); private let zoneRim=SCNNode(); private var lastRadius:Float = -1
     var aliveCount:Int { bots.filter{$0.alive}.count+(player.alive ? 1 : 0) }
-    var gun:Gun { guns[weapon] }
+    var gun:Gun { weapon.map{guns[$0]} ?? Arsenal.empty }
     var zoneCountdown:Int { max(0,Int(ceil(zoneTime))) }
     init() {
         scene.rootNode.addChildNode(world)
@@ -159,12 +259,18 @@ final class Battle {
         scene.fogColor=rgb(0.65,0.77,0.80); scene.fogStartDistance=115; scene.fogEndDistance=320
         RealArt.sky(scene)
         let amb=SCNNode(); amb.light=SCNLight(); amb.light?.type = .ambient; amb.light?.intensity=370; amb.light?.color=rgb(0.77,0.83,0.94); scene.rootNode.addChildNode(amb)
-        let sun=SCNNode(); sun.light=SCNLight(); sun.light?.type = .directional; sun.light?.color=rgb(1,0.94,0.83); sun.light?.intensity=900; sun.light?.castsShadow=false; sun.light?.shadowMapSize=CGSize(width:2048,height:2048); sun.light?.shadowRadius=3; sun.light?.shadowSampleCount=4; sun.eulerAngles=SCNVector3(-0.9,-0.6,0); scene.rootNode.addChildNode(sun)
+        let sun=SCNNode(); sun.light=SCNLight(); sun.light?.type = .directional; sun.light?.color=rgb(1,0.94,0.83); sun.light?.intensity=950; sun.light?.castsShadow=RealArt.enhanced; sun.light?.shadowMapSize=CGSize(width:1024,height:1024); sun.light?.shadowRadius=3; sun.light?.shadowSampleCount=4; sun.eulerAngles=SCNVector3(-0.9,-0.6,0); scene.rootNode.addChildNode(sun)
         camera.camera=SCNCamera(); camera.camera?.fieldOfView=64; camera.camera?.zNear=0.15; camera.camera?.zFar=390; camera.camera?.wantsHDR=false; camera.camera?.wantsExposureAdaptation=false; scene.rootNode.addChildNode(camera)
         makeMap(); world.addChildNode(player.node)
         for i in 0..<23 { let p=spawn(minDistance:13); let bot=Fighter(p:p,player:false,variant:i+1); bot.yaw=random(-.pi,.pi); bot.wander=P(x:random(-1,1),z:random(-1,1)).normalized; bot.cooldown=random(0.1,1.5); world.addChildNode(bot.node); bots.append(bot) }
-        for i in 0..<72 { addLoot(spawn(minDistance:3),kind:i%4==0 ? 1 : 0) }
-        addLoot(P(x:2,z:30),kind:0); addLoot(P(x:-2,z:30),kind:1)
+        for i in 0..<42 {
+            let p=spawn(minDistance:5);let w=i%guns.count
+            addLoot(p,kind:2+w);addLoot(p+P(x:0.75,z:0.20),kind:Arsenal.ammoKind(guns[w].ammo))
+            if i%3==0 {addLoot(p+P(x:-0.8,z:0.3),kind:[1,8,9,10][i%4])}
+        }
+        // Items are on the ground; the player must walk up and collect them.
+        addLoot(P(x:0,z:29),kind:6);addLoot(P(x:0.8,z:28.7),kind:11)
+        player.equip(nil)
         world.addChildNode(ring); world.addChildNode(zoneRim); updateRing(); updateCamera(dt:1,aim:false)
     }
     // The battle still simulates all 24 fighters. Only up to four nearby bots
@@ -195,10 +301,54 @@ final class Battle {
     }
     func look(dx:CGFloat,dy:CGFloat) { guard result==nil else{return}; yaw+=Float(dx)*0.007; pitch=clamp(pitch-Float(dy)*0.003,-0.28,0.46) }
     func show(_ s:String) { notice=s; noticeTimer=2.4 }
-    func switchWeapon() { guard result==nil else{return}; weapon=(weapon+1)%guns.count; reloadTimer=0; fireTimer=0.18; show(gun.name) }
-    func reload() { guard result==nil,reloadTimer<=0,magazines[weapon]<gun.capacity,reserves[weapon]>0 else{return}; reloadTimer=1.65; player.reloadAnimation(); GameAudio.shared.play("reload"); show("Đang nạp đạn") }
+    func equip(_ index:Int) {weapon=index;reloadTimer=0;fireTimer=0.15;player.equip(index)}
+    func switchWeapon() {
+        guard result==nil,let current=weapon,!ownedWeapons.isEmpty else{return}
+        let slot=ownedWeapons.firstIndex(of:current) ?? 0
+        equip(ownedWeapons[(slot+1)%ownedWeapons.count]);show(gun.name)
+    }
+    func reload() {
+        guard result==nil,let w=weapon,reloadTimer<=0,magazines[w]<gun.capacity,reserves[guns[w].ammo]>0 else{return}
+        reloadTimer=1.55;player.reloadAnimation();GameAudio.shared.play("reload");show("Đang nạp đạn")
+    }
+    func removeLoot(_ item:Loot) {
+        guard let i=loot.firstIndex(where:{$0 === item}) else{return}
+        loot.remove(at:i);item.node.removeFromParentNode()
+    }
+    func pickup() {
+        guard result==nil,let item=nearLoot else{return}
+        let k=item.kind
+        if (2...7).contains(k) {
+            let index=k-2
+            if ownedWeapons.contains(index) {equip(index);show("Đã có "+gun.name);return}
+            if ownedWeapons.count==2,let old=weapon,let slot=ownedWeapons.firstIndex(of:old) {
+                addLoot(player.p+P(x:0.9,z:0),kind:2+old)
+                if magazines[old]>0 {addLoot(player.p+P(x:0.9,z:0.45),kind:Arsenal.ammoKind(guns[old].ammo),amount:magazines[old])}
+                magazines[old]=0;ownedWeapons[slot]=index
+            } else {ownedWeapons.append(index)}
+            magazines[index]=0;equip(index)
+        } else if let ammo=Arsenal.ammoIndex(k) {
+            let limit=backpack ? 240:120
+            if reserves[ammo]>=limit {show("Ba lô đầy đạn loại này");return}
+            reserves[ammo]=min(limit,reserves[ammo]+item.amount)
+        } else {
+            switch k {
+            case 1:if meds>=(backpack ? 8:4) {show("Đã đủ thuốc");return};meds+=1
+            case 8:if player.armor>=100 {return};player.armor=100
+            case 9:if player.helmet>=100 {return};player.helmet=100
+            case 10:if backpack {return};backpack=true
+            default:return
+            }
+        }
+        removeLoot(item);GameAudio.shared.play("pickup");show("Đã nhặt "+Arsenal.label(k))
+    }
     func heal() { guard result==nil,meds>0,player.hp<100 else{return}; meds-=1; player.hp=min(100,player.hp+40); show("Đã hồi máu +40") }
-    func addLoot(_ p:P,kind:Int) { let l=Loot(p:p,kind:kind); world.addChildNode(l.node); loot.append(l) }
+    func addLoot(_ p:P,kind:Int,amount:Int=0) { let l=Loot(p:p,kind:kind,amount:amount);world.addChildNode(l.node);loot.append(l) }
+    func lootHouse(_ p:P,variant:Int) {
+        let w=abs(variant)%guns.count
+        addLoot(p,kind:2+w);addLoot(p+P(x:0.7,z:0.3),kind:Arsenal.ammoKind(guns[w].ammo))
+        addLoot(p+P(x:-0.6,z:0.6),kind:[1,8,9,10][abs(variant)%4])
+    }
     func visibleDistance(_ origin:P,_ dir:P,_ limit:Float) -> Float {
         var d=limit; for o in obstacles where o.height>0.85 { if let v=o.ray(origin,dir,d) { d=min(d,v) } }; return d
     }
@@ -207,19 +357,24 @@ final class Battle {
         let g=SCNCylinder(radius:0.023,height:CGFloat(len)); g.radialSegmentCount=5; let m=solid(color,emission:color); g.materials=[m]; let n=SCNNode(geometry:g); n.simdPosition=(a+b)*0.5; n.simdOrientation=simd_quatf(from:SIMD3<Float>(0,1,0),to:simd_normalize(v)); world.addChildNode(n); n.runAction(.sequence([.fadeOut(duration:0.09),.removeFromParentNode()]))
     }
     func hit(_ target:Fighter,damage:Float,byPlayer:Bool) {
-        guard target.alive else{return}; target.hp=max(0,target.hp-damage)
+        guard target.alive else{return}; var remaining=damage
+        if target.armor>0 {let absorbed=min(target.armor,remaining*0.35);target.armor-=absorbed;remaining-=absorbed}
+        if target.helmet>0 {let absorbed=min(target.helmet,remaining*0.10);target.helmet-=absorbed;remaining-=absorbed}
+        target.hp=max(0,target.hp-remaining)
         if target === player { hurtFlash=0.36 }
         if byPlayer { hitFlash=0.22; GameAudio.shared.play("hit") }
         if !target.alive {
             if target === player { result="BẠN ĐÃ BỊ LOẠI"; return }
-            target.fall(); addLoot(target.p,kind:Int.random(in:0...3)==0 ? 1 : 0)
+            target.fall();addLoot(target.p,kind:1)
+            if let w=target.botWeapon {addLoot(target.p+P(x:0.5,z:0),kind:2+w);if target.botAmmo>0 {addLoot(target.p+P(x:-0.5,z:0),kind:Arsenal.ammoKind(guns[w].ammo),amount:target.botAmmo)}}
             if byPlayer { kills+=1; show("Hạ gục \(target.name) +1") }
         }
     }
     func fire(aim:Bool) {
         guard fireTimer<=0,reloadTimer<=0 else{return}
-        if magazines[weapon]==0 { reload(); if reserves[weapon]==0 { show("Hết đạn"); fireTimer=0.35 }; return }
-        magazines[weapon]-=1; fireTimer=gun.interval; player.fireAnimation(); GameAudio.shared.play("shot")
+        guard let w=weapon else{show("Hãy tìm và nhặt súng trước");fireTimer=0.6;return}
+        if magazines[w]==0 {reload();if ammoReserve==0 {show("Hết đạn");fireTimer=0.35};return}
+        magazines[w]-=1;fireTimer=gun.interval;player.fireAnimation();GameAudio.shared.play("shot")
         recoil=min(0.15,recoil+(weapon==2 ? 0.075 : 0.035)*(aim ? 0.65 : 1.0))
         let muzzle=SCNNode(); let flash=SCNSphere(radius:0.085)
         flash.segmentCount=8; flash.materials=[solid(rgb(1,0.65,0.12),emission:rgb(1,0.8,0.25))]
@@ -251,16 +406,30 @@ final class Battle {
     private func updateCamera(dt:Float,aim:Bool) {
         let f=P(x:sin(yaw),z:-cos(yaw)); let right=P(x:cos(yaw),z:sin(yaw))
         let inside=rooms.contains{$0.contains(player.p,0)}
-        let dist:Float=inside ? (aim ? 1.25 : 2.20) : (aim ? 1.95 : 4.7)
+        let dist:Float=inside ? (aim ? 1.25 : 2.20) : (aim ? 1.75 : 3.45)
         let offset=f * -dist+right*(aim ? 0.80 : 0.66); var cameraPos=player.p+offset
         // Pull the camera forward when a wall lies behind the player.
         let d=visibleDistance(player.p,offset.normalized,offset.length)
         if d<offset.length { cameraPos=player.p+offset.normalized*max(0.4,d-0.22) }
-        let goal=vec(cameraPos,inside ? 1.65+pitch : (aim ? 1.82+pitch : 2.55+pitch*2))
+        let goal=vec(cameraPos,inside ? 1.65+pitch : (aim ? 1.82+pitch : 2.25+pitch*2))
         let t:Float=cameraReady ? min(1,dt*18) : 1; cameraReady=true
         let old=camera.position; camera.position=SCNVector3(lerp(old.x,goal.x,t),lerp(old.y,goal.y,t),lerp(old.z,goal.z,t))
         let target=player.p+f*14; camera.look(at:vec(target,1.42+(pitch+recoil)*5))
         camera.camera?.fieldOfView=CGFloat(lerp(Float(camera.camera?.fieldOfView ?? 64),aim ? (weapon==2 ? 24 : 37) : 69,t))
+    }
+    // Deterministic, CI-only gameplay check. No inventory is granted in real matches.
+    func testLootFlow()->Bool {
+        guard weapon==nil,ownedWeapons.isEmpty,meds==0,reserves.allSatisfy({$0==0}) else{return false}
+        let original=player.p
+        fire(aim:false);guard weapon==nil else{return false}
+        guard let w=loot.first(where:{$0.kind==6 && ($0.p-P(x:0,z:29)).length<0.1}),
+              let a=loot.first(where:{$0.kind==11 && ($0.p-P(x:0.8,z:28.7)).length<0.1}) else{return false}
+        player.p=w.p;pickup()
+        guard weapon==4,magazines[4]==0,ownedWeapons==[4] else{return false}
+        player.p=a.p;pickup()
+        guard reserves[1]>0 else{return false}
+        reload();guard reloadTimer>0 else{return false}
+        player.p=original;player.node.position=vec(original);return true
     }
     func updateRing() {
         if abs(zoneRadius-lastRadius)<0.3 { return }; lastRadius=zoneRadius
@@ -272,7 +441,7 @@ final class Battle {
     }
     func advanceZone(_ dt:Float) {
         let radii:[Float]=[150,110,72,40,18,6]
-        let durations:[Float]=[40,48,42,36,30,22]
+        let durations:[Float]=[75,65,50,42,35,28]
         zoneTime-=dt
         if zoneTime<=0 && zoneStage<radii.count-1 { zoneStage+=1; zoneTime=durations[zoneStage]; show("Vòng bo đang thu hẹp!") }
         if zoneStage>0 { let progress=clamp(1-zoneTime/durations[zoneStage],0,1); zoneRadius=lerp(radii[zoneStage-1],radii[zoneStage],progress) }
@@ -283,7 +452,7 @@ final class Battle {
     func step(dt:Float,move input:P,firing:Bool,sprint:Bool,aim:Bool) {
         guard result==nil else{return}
         elapsed+=dt; recoil=max(0,recoil-dt*0.45); fireTimer=max(0,fireTimer-dt); hitFlash=max(0,hitFlash-dt); hurtFlash=max(0,hurtFlash-dt); noticeTimer=max(0,noticeTimer-dt)
-        if reloadTimer>0 { reloadTimer-=dt; if reloadTimer<=0 { reloadTimer=0; let n=min(gun.capacity-magazines[weapon],reserves[weapon]); magazines[weapon]+=n; reserves[weapon]-=n } }
+        if reloadTimer>0 {reloadTimer-=dt;if reloadTimer<=0 {reloadTimer=0;if let w=weapon {let ammo=guns[w].ammo;let n=min(gun.capacity-magazines[w],reserves[ammo]);magazines[w]+=n;reserves[ammo]-=n}}}
         let running=sprint && stamina>1 && input.length>0.1 && !aim
         stamina=clamp(stamina+dt*(running ? -19 : 13),0,100)
         let f=P(x:sin(yaw),z:-cos(yaw)),r=P(x:cos(yaw),z:sin(yaw)); let movement=r*input.x+f*input.z
@@ -292,15 +461,25 @@ final class Battle {
         updateCamera(dt:dt,aim:aim)
         refreshBotVisuals(dt)
         if firing { fire(aim:aim) }
-        for i in loot.indices.reversed() where (loot[i].p-player.p).length<1.65 {
-            let l=loot.remove(at:i); l.node.removeFromParentNode(); GameAudio.shared.play("pickup")
-            if l.kind==0 { for j in reserves.indices { reserves[j]+=guns[j].capacity }; show("+ Đạn dược") } else { meds+=1; show("+ Túi cứu thương") }
-        }
         advanceZone(dt)
         if result != nil { return }
         for b in bots where b.alive {
             if (b.p-zoneCenter).length>zoneRadius { hit(b,damage:dt*(3+Float(zoneStage)*2),byPlayer:false); if !b.alive { continue } }
-            b.cooldown-=dt; b.think-=dt
+            b.cooldown-=dt; b.think-=dt; b.lootThink-=dt
+            if b.lootThink<=0 && (b.botWeapon==nil || b.botAmmo<3) {
+                b.lootThink=random(0.5,0.9)
+                let wanted=b.botWeapon.map{Arsenal.ammoKind(guns[$0].ammo)}
+                let nearby=loot.filter{item in
+                    let q=item.p-b.p,d=q.length
+                    return d<55 && (wanted.map{item.kind==$0} ?? (2...7).contains(item.kind)) && (d<0.4 || visibleDistance(b.p,q.normalized,d)>=d-0.25)
+                }.min{($0.p-b.p).length<($1.p-b.p).length}
+                if let item=nearby {
+                    if (item.p-b.p).length<1.8 {
+                        if let _=b.botWeapon {b.botAmmo+=item.amount} else {b.botWeapon=item.kind-2;b.equip(b.botWeapon)}
+                        removeLoot(item)
+                    } else {b.wander=(item.p-b.p).normalized;b.think=1.0}
+                }
+            }
             b.scanTimer-=dt
             if b.scanTimer<=0 || (b.opponent != nil && b.opponent?.alive != true) {
                 b.scanTimer=random(0.22,0.47)
@@ -319,15 +498,15 @@ final class Battle {
             let nearest:Float=target.map{($0.p-b.p).length} ?? 60
             var dir=P.zero; var speed:Float=2.6
             if (b.p-zoneCenter).length>zoneRadius-5 { dir=(zoneCenter-b.p).normalized; speed=4.2 }
-            else if let t=target {
+            else if b.botWeapon != nil,b.botAmmo>0,let t=target {
                 let q=t.p-b.p; b.yaw=q.yaw
                 if nearest>11 { dir=q.normalized; speed=3.0 } else if nearest<5 { dir=q.normalized * -0.65 } else { dir=P(x:q.z,z:-q.x).normalized*0.55 }
-                if b.cooldown<=0 && nearest<48 && visibleDistance(b.p,q.normalized,nearest)>=nearest-0.25 {
-                    b.cooldown=random(0.8,1.8); b.fireAnimation()
+                if let w=b.botWeapon,b.botAmmo>0,b.cooldown<=0 && nearest<min(48,guns[w].range) && visibleDistance(b.p,q.normalized,nearest)>=nearest-0.25 {
+                    b.cooldown=random(0.8,1.8); b.botAmmo-=1;b.fireAnimation()
                     let accuracy=clamp(0.78-nearest*0.012,0.18,0.75); let didHit=random(0,1)<accuracy
                     let end=didHit ? t.p : t.p+P(x:random(-2.3,2.3),z:random(-2.3,2.3))
                     trace(from:vec(b.p,1.26),to:vec(end,1.25),color:rgb(1,0.45,0.19))
-                    if didHit { hit(t,damage:random(7,15),byPlayer:false) }
+                    if didHit {hit(t,damage:guns[w].damage*random(0.25,0.48),byPlayer:false)}
                 }
             } else {
                 if b.think<=0 { b.think=random(1,3); b.wander=(P(x:random(-1,1),z:random(-1,1))+(zoneCenter-b.p).normalized*0.5).normalized }
@@ -335,7 +514,7 @@ final class Battle {
             }
             let old=b.p; move(b,dir*speed*dt)
             if dir.length>0.2 && (b.p-old).length<0.004 { let side=P(x:dir.z,z:-dir.x); move(b,side*speed*dt); b.wander=side; b.think=0.5 }
-            if target==nil && dir.length>0.1 { b.yaw=dir.yaw }; b.animate(dt:dt,speed:dir.length*speed)
+            if (target==nil || b.botWeapon==nil || b.botAmmo==0) && dir.length>0.1 { b.yaw=dir.yaw }; b.animate(dt:dt,speed:dir.length*speed)
         }
         if player.alive && bots.allSatisfy({!$0.alive}) { result="CHIẾN THẮNG!" }
     }

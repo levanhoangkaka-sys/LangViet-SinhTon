@@ -2,10 +2,11 @@ import UIKit
 
 final class BattleHUD: UIView {
     var movement=P.zero; var firing=false; var sprinting=false; var aiming=false
-    var onLook:((CGFloat,CGFloat)->Void)?; var onReload:(()->Void)?; var onWeapon:(()->Void)?; var onHeal:(()->Void)?; var onRestart:(()->Void)?
+    var onLook:((CGFloat,CGFloat)->Void)?; var onReload:(()->Void)?; var onWeapon:(()->Void)?; var onHeal:(()->Void)?; var onRestart:(()->Void)?;var onPickup:(()->Void)?
     private var touchesByID=[ObjectIdentifier:String](); private var lastLook=[ObjectIdentifier:CGPoint]()
     private var joyCenter=CGPoint.zero; private var joyPosition=CGPoint.zero
     private var fireRect=CGRect.zero,aimRect=CGRect.zero,sprintRect=CGRect.zero,reloadRect=CGRect.zero,weaponRect=CGRect.zero,healRect=CGRect.zero,restartRect=CGRect.zero
+    private var lootRect=CGRect.zero;private var inventoryRect=CGRect.zero
     private var statusRect=CGRect.zero; private var healthRect=CGRect.zero; private var radarRect=CGRect.zero; private var messageRect=CGRect.zero
     private var game:Battle?; private var outcome:String?; private var frameCounter=0
     private let red=UIColor(red:0.97,green:0.24,blue:0.30,alpha:1); private let gold=UIColor(red:1,green:0.81,blue:0.36,alpha:1); private let blue=UIColor(red:0.29,green:0.78,blue:1,alpha:1)
@@ -27,6 +28,8 @@ final class BattleHUD: UIView {
         healRect=CGRect(x:reloadRect.minX-56*scale,y:reloadRect.minY,width:48*scale,height:34*scale)
         weaponRect=CGRect(x:w/2-81*scale,y:h-bottom-39*scale,width:162*scale,height:37*scale)
         healthRect=CGRect(x:w/2-80*scale,y:weaponRect.minY-16*scale,width:160*scale,height:8*scale)
+        lootRect=CGRect(x:w/2-115*scale,y:healthRect.minY-48*scale,width:230*scale,height:36*scale)
+        inventoryRect=CGRect(x:w/2-135*scale,y:weaponRect.maxY+2,width:270*scale,height:14*scale)
         statusRect=CGRect(x:left,y:top,width:175*scale,height:48*scale)
         radarRect=CGRect(x:w-right-100*scale,y:top,width:100*scale,height:100*scale)
         messageRect=CGRect(x:w/2-135,y:top+35,width:270,height:30)
@@ -61,7 +64,14 @@ final class BattleHUD: UIView {
         let p=map(g.player.p); let a=CGFloat(g.yaw); let triangle=UIBezierPath(); triangle.move(to:CGPoint(x:p.x+sin(a)*7,y:p.y-cos(a)*7)); triangle.addLine(to:CGPoint(x:p.x+sin(a+2.45)*5,y:p.y-cos(a+2.45)*5)); triangle.addLine(to:CGPoint(x:p.x+sin(a-2.45)*5,y:p.y-cos(a-2.45)*5)); triangle.close(); gold.setFill(); triangle.fill(); ctx.restoreGState()
         let joyR:CGFloat=min(52,bounds.height*0.138); let joy=CGRect(x:joyCenter.x-joyR,y:joyCenter.y-joyR,width:joyR*2,height:joyR*2); panel(joy,UIColor.black.withAlphaComponent(0.28),UIColor.white.withAlphaComponent(0.33),radius:joyR); dot(joyPosition,joyR*0.36,UIColor.white.withAlphaComponent(0.42))
         control(fireRect,"BẮN",firing,red); control(aimRect,"NGẮM",aiming); control(sprintRect,"CHẠY",sprinting); control(reloadRect,"NẠP",g.reloadTimer>0); control(healRect,"+ \(g.meds)",false,UIColor(red:0.45,green:0.95,blue:0.59,alpha:1))
-        panel(weaponRect); text("\(g.gun.name)     \(g.magazines[g.weapon]) / \(g.reserves[g.weapon])",weaponRect.offsetBy(dx:0,dy:-5),size:13,color:gold,weight:.heavy); text("CHẠM ĐỂ ĐỔI SÚNG",weaponRect.offsetBy(dx:0,dy:11),size:8,color:UIColor.white.withAlphaComponent(0.72))
+        panel(weaponRect)
+        text(g.weapon==nil ? "TAY KHÔNG" : "\(g.gun.name)   \(g.ammoInMag) / \(g.ammoReserve)",weaponRect.offsetBy(dx:0,dy:-5),size:13,color:gold,weight:.heavy)
+        text(g.weapon==nil ? "TÌM SÚNG & ĐẠN" : "CHẠM ĐỂ ĐỔI VŨ KHÍ",weaponRect.offsetBy(dx:0,dy:11),size:8,color:UIColor.white.withAlphaComponent(0.8))
+        text(g.inventoryText,inventoryRect,size:8,color:.white,weight:.medium)
+        if !g.pickupText.isEmpty {
+            panel(lootRect,UIColor(red:0.09,green:0.14,blue:0.10,alpha:0.94),gold,radius:5)
+            text(g.pickupText,lootRect.insetBy(dx:4,dy:0),size:10,color:gold,weight:.heavy)
+        }
         panel(healthRect,UIColor.black.withAlphaComponent(0.7),.clear,radius:4); let hp=CGRect(x:healthRect.minX,y:healthRect.minY,width:healthRect.width*CGFloat(g.player.hp/100),height:healthRect.height); UIBezierPath(roundedRect:hp,cornerRadius:3).fill(with:g.player.hp>35 ? UIColor(red:0.36,green:0.87,blue:0.48,alpha:1):red)
         UIColor.white.withAlphaComponent(0.15).setFill(); UIRectFill(healthRect.offsetBy(dx:0,dy:-5).insetBy(dx:0,dy:3)); let stamina=CGRect(x:healthRect.minX,y:healthRect.minY-3,width:healthRect.width*CGFloat(g.stamina/100),height:2); gold.setFill(); UIRectFill(stamina)
         let cc=g.hitFlash>0 ? red : UIColor.white.withAlphaComponent(0.86); let gap:CGFloat=g.aimingCrosshair(aiming)+CGFloat(g.recoil*24); line(CGPoint(x:c.x-gap-8,y:c.y),CGPoint(x:c.x-gap,y:c.y),cc); line(CGPoint(x:c.x+gap,y:c.y),CGPoint(x:c.x+gap+8,y:c.y),cc); line(CGPoint(x:c.x,y:c.y-gap-8),CGPoint(x:c.x,y:c.y-gap),cc); line(CGPoint(x:c.x,y:c.y+gap),CGPoint(x:c.x,y:c.y+gap+8),cc); dot(c,1.4,cc)
@@ -72,7 +82,8 @@ final class BattleHUD: UIView {
     override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
         for t in touches { let id=ObjectIdentifier(t),p=t.location(in:self)
             if outcome != nil { if restartRect.contains(p) { onRestart?() }; continue }
-            if fireRect.insetBy(dx:-5,dy:-5).contains(p) { touchesByID[id]="fire"; lastLook[id]=p; firing=true }
+            if game?.nearLoot != nil && lootRect.contains(p) {onPickup?()}
+            else if fireRect.insetBy(dx:-5,dy:-5).contains(p) { touchesByID[id]="fire"; lastLook[id]=p; firing=true }
             else if aimRect.contains(p) { aiming.toggle() }
             else if sprintRect.contains(p) { sprinting.toggle() }
             else if reloadRect.contains(p) { onReload?() }

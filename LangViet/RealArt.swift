@@ -20,6 +20,7 @@ private struct MobileMeshSpec:Decodable {
     let triangles:Int
     let materials:[MobileMaterialSpec]
     let clips:[String:MobileClipSpec]
+    let anchors:[String:[Float]]?
 }
 private final class MobileMesh {
     let spec:MobileMeshSpec
@@ -28,6 +29,7 @@ private final class MobileMesh {
     private let elements:[SCNGeometryElement]
     private let materials:[SCNMaterial]
     private var frames=[String:SCNGeometry]()
+    private var frameOrder=[String]()
     init?(folder:URL) {
         guard let metadata=try? Data(contentsOf:folder.appendingPathComponent("mesh.json")),
               let spec=try? JSONDecoder().decode(MobileMeshSpec.self,from:metadata),
@@ -52,9 +54,13 @@ private final class MobileMesh {
             let mat=SCNMaterial()
             mat.lightingModel = .lambert
             mat.diffuse.contents=UIColor(red:m.color[0],green:m.color[1],blue:m.color[2],alpha:1)
-            if let texture=m.texture,
-               let img=RealArt.decodeImage(folder.appendingPathComponent(texture),maxSize:512) {
-                mat.diffuse.contents=img
+            if let texture=m.texture {
+                if texture.hasPrefix("@") {
+                    mat.diffuse.contents=RealArt.image(String(texture.dropFirst())+"_diff") as Any? ?? mat.diffuse.contents
+                    mat.multiply.contents=UIColor(red:m.color[0],green:m.color[1],blue:m.color[2],alpha:1)
+                } else if let img=RealArt.decodeImage(folder.appendingPathComponent(texture),maxSize:1024) {
+                    mat.diffuse.contents=img
+                }
             }
             mat.diffuse.wrapS = .repeat; mat.diffuse.wrapT = .repeat
             mat.diffuse.minificationFilter = .linear
@@ -82,7 +88,8 @@ private final class MobileMesh {
             usesFloatComponents:true,componentsPerVector:3,bytesPerComponent:4,dataOffset:12,dataStride:24)
         let g=SCNGeometry(sources:[positions,normals,uv],elements:elements)
         g.materials=materials
-        frames[file]=g
+        frames[file]=g;frameOrder.append(file)
+        if frameOrder.count>20 {let old=frameOrder.removeFirst();frames.removeValue(forKey:old)}
         return g
     }
 }
@@ -91,6 +98,13 @@ enum RealArt {
     private static var images=[String:UIImage]()
     private static var materials=[String:SCNMaterial]()
     private static var boxes=[String:SCNBox]()
+    private static var environment=[String:MobileMesh]()
+    static var enhanced=false
+    static func prop(_ name:String)->SCNNode? {
+        if let mesh=environment[name],let g=mesh.geometry(clip:"idle",index:0) {return SCNNode(geometry:g)}
+        guard let base=Bundle.main.resourceURL?.appendingPathComponent("Art/Environment"),let mesh=MobileMesh(folder:base.appendingPathComponent(name)),let g=mesh.geometry(clip:"idle",index:0) else{return nil}
+        environment[name]=mesh;return SCNNode(geometry:g)
+    }
     private static var actorPool=[String:[RealActor]]()
     private static var actorCounts=[String:Int]()
     static let maxActorsPerBotModel=2
@@ -128,6 +142,7 @@ enum RealArt {
     }
     static func resetActorPool() {
         actorPool.removeAll();actorCounts.removeAll()
+        materials.removeAll();boxes.removeAll()
     }
     static func decodeImage(_ url:URL,maxSize:Int)->UIImage? {
         guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
@@ -148,6 +163,12 @@ enum RealArt {
         if let m=materials[key] {return m}
         let m=SCNMaterial();m.lightingModel = .lambert
         m.diffuse.contents=(image(id+"_diff") as Any?) ?? UIColor(white:0.45,alpha:1)
+        if enhanced && ["roof","wood","brick","plaster"].contains(id) {
+            m.lightingModel = .blinn
+            m.normal.contents=image(id+"_nor");m.normal.wrapS = .repeat;m.normal.wrapT = .repeat
+            m.normal.contentsTransform=SCNMatrix4MakeScale(Float(repeatU),Float(repeatV),1)
+            m.specular.contents=UIColor(white:0.08,alpha:1);m.shininess=0.15
+        }
         m.diffuse.wrapS = .repeat;m.diffuse.wrapT = .repeat
         m.diffuse.minificationFilter = .linear;m.diffuse.magnificationFilter = .linear
         m.diffuse.mipFilter = .linear;m.diffuse.maxAnisotropy=2
@@ -156,7 +177,10 @@ enum RealArt {
     }
     static func sky(_ scene:SCNScene) {
         scene.background.contents=rgb(0.62,0.76,0.84)
-        // Skip costly HDR environment-map conversion and convolution.
+        if let base=Bundle.main.resourceURL?.appendingPathComponent("Art/Environment") {
+            let faces=(0..<6).compactMap{decodeImage(base.appendingPathComponent("sky\($0).jpg"),maxSize:512)}
+            if faces.count==6 {scene.background.contents=faces}
+        }
     }
     static func box(_ w:CGFloat,_ h:CGFloat,_ l:CGFloat,_ id:String,tile:CGFloat=2)->SCNNode {
         let key="\(id)/\(w)/\(h)/\(l)/\(tile)"
@@ -169,24 +193,37 @@ enum RealArt {
 final class RealActor {
     let node=SCNNode()
     private let mesh:MobileMesh
+    private let held=SCNNode()
     private var clip="idle",frameIndex = -1
     private var time:Float=0
+    private var action: String?
+    private var armed=false
     fileprivate init(mesh:MobileMesh) {
         self.mesh=mesh
-        node.geometry=mesh.geometry(clip:"idle",index:0)
+        node.geometry=mesh.geometry(clip:"idle",index:0);node.addChildNode(held)
+        held.isHidden=true
     }
-    func reset() {clip="idle";frameIndex = -1;time=0;node.geometry=mesh.geometry(clip:"idle",index:0)}
+    func equip(_ index:Int?) {
+        held.childNodes.forEach{$0.removeFromParentNode()}
+        armed=index != nil
+        if let i=index {held.addChildNode(WeaponArt.node(i))}
+        held.isHidden = !armed;frameIndex = -1
+    }
+    func reset() {clip="idle";frameIndex = -1;time=0;action=nil;equip(nil);node.geometry=mesh.geometry(clip:"idle",index:0)}
     func update(dt:Float,speed:Float,aim:Bool) {
-        let next=speed>5.5 ? "run" : speed>0.25 ? "walk" : "idle"
+        if let a=action,let c=mesh.spec.clips[a],time+dt>=c.duration {action=nil}
+        let next=action ?? (armed ? (speed>5.5 ? "armedRun":speed>0.25 ? "armedWalk":"armedIdle"):(speed>5.5 ? "run":speed>0.25 ? "walk":"idle"))
         if next != clip {clip=next;time=0;frameIndex = -1}
         guard let c=mesh.spec.clips[clip],!c.frames.isEmpty,c.duration>0 else{return}
         time=(time+dt).truncatingRemainder(dividingBy:c.duration)
         let index=min(c.frames.count-1,Int(time/c.duration*Float(c.frames.count)))
         if index != frameIndex,let g=mesh.geometry(clip:clip,index:index) {
             node.geometry=g;frameIndex=index
+            if let a=mesh.spec.anchors?[c.frames[index]],a.count==3 {held.position=SCNVector3(a[0],a[1],a[2]-0.09)}
         }
     }
     func event(_ name:String) {
-        // Baked locomotion only in stability build; gameplay fire/reload remains.
+        guard armed,action==nil,mesh.spec.clips[name] != nil else{return}
+        action=name;time=0;frameIndex = -1
     }
 }

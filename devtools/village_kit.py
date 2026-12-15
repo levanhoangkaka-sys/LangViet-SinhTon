@@ -68,7 +68,7 @@ def roof(width,depth,height,rise):
     half=width/2
     slope=math.atan2(rise,half)
     slant=math.hypot(rise,half)
-    rows=max(3,int(slant/.24)); cols=max(3,int(depth/.24))
+    rows=max(3,int(slant/.38)); cols=max(3,int(depth/.38))
     for side in (-1,1):
         for row in range(rows):
             u=(row+.5)/rows
@@ -166,5 +166,6 @@ def export(name,maker):
         obj.select_set(False)
     bpy.ops.export_scene.gltf(filepath=str(OUT/(name+".glb")),export_format="GLB")
     print("Exported", name, flush=True)
-for name,maker in [("village_gate",gate),("terracotta_roof",tiled_roof),("bamboo_cluster",bamboo),("rice_patch",rice)]:
-    export(name,maker)
+if __name__=="__main__":
+    for name,maker in [("village_gate",gate),("terracotta_roof",tiled_roof),("bamboo_cluster",bamboo),("rice_patch",rice)]:
+        export(name,maker)

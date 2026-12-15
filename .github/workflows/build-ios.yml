@@ -36,6 +36,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/mobile-venv"
           "$RUNNER_TEMP/mobile-venv/bin/pip" install --disable-pip-version-check numpy Pillow
           "$RUNNER_TEMP/mobile-venv/bin/python" scripts/bake_mobile.py LangViet/Art
+      - name: Generate native village assets using Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends blender python3-numpy python3-pil
+          blender --background --factory-startup --python-exit-code 1 --python scripts/bake_environment.py -- "$PWD/LangViet/Art"
       - name: Check assets and archive inputs for Xcode
         run: |
           set -euo pipefail
@@ -64,7 +69,14 @@ jobs:
               data=(mobile/name).read_bytes()
               assert len(data)==expected["bytes"],name
               assert hashlib.sha256(data).hexdigest()==expected["sha256"],name
-          print("All original and mobile assets verified")
+          environment=root/"Environment"
+          env=json.loads((environment/"manifest.json").read_text())
+          assert len(env)>=40,len(env)
+          for name, expected in env.items():
+              data=(environment/name).read_bytes()
+              assert len(data)==expected["bytes"],name
+              assert hashlib.sha256(data).hexdigest()==expected["sha256"],name
+          print("All original, mobile and environment assets verified")
           PY
           tar -czf hd-art-inputs.tar.gz LangViet/Art LangViet/Assets.xcassets/AppIcon.appiconset/Icon.png LangViet/*.wav
           du -h hd-art-inputs.tar.gz
@@ -125,15 +137,17 @@ jobs:
           test -s Payload/LangViet.app/Art/Mobile/bot_a/idle0.bin
           test -s Payload/LangViet.app/Art/Mobile/bot_b/idle0.bin
           test -s Payload/LangViet.app/Art/Mobile/manifest.json
+          test -s Payload/LangViet.app/Art/Environment/roof/idle0.bin
+          test -s Payload/LangViet.app/Art/Environment/manifest.json
           otool -L Payload/LangViet.app/LangViet | tee linked-frameworks.log
           if grep -F GLTFKit2 linked-frameworks.log; then echo 'Unexpected GLTF runtime dependency'; exit 1; fi
-          zip -qr LangViet-HD-v0.2.2-unsigned.ipa Payload
-          unzip -tq LangViet-HD-v0.2.2-unsigned.ipa
-          du -sh Payload/LangViet.app LangViet-HD-v0.2.2-unsigned.ipa
+          zip -qr LangViet-Survival-v0.3-unsigned.ipa Payload
+          unzip -tq LangViet-Survival-v0.3-unsigned.ipa
+          du -sh Payload/LangViet.app LangViet-Survival-v0.3-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: LangViet-HD-v0.2.2-unsigned
-          path: LangViet-HD-v0.2.2-unsigned.ipa
+          name: LangViet-Survival-v0.3-unsigned
+          path: LangViet-Survival-v0.3-unsigned.ipa
           retention-days: 7
           if-no-files-found: error
       - name: Run first-frame and battle smoke test if simulator available

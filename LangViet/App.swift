@@ -21,6 +21,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
     private let hud = BattleHUD()
     private let loading = UILabel()
     private let startButton = UIButton(type:.system)
+    private let qualityButton=UIButton(type:.system)
     private var preparing=false
     private var firstFrame=false
     private var smokeWritten=false
@@ -54,7 +55,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
         loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nĐang nạp mô hình và vật liệu HD…"
         view.addSubview(loading)
         hud.isHidden=true
-        loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nMOBILE HD 0.2.2"
+        loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nSINH TỒN • 0.3"
         startButton.frame=CGRect(x:view.bounds.midX-105,y:view.bounds.midY+42,width:210,height:48)
         startButton.autoresizingMask=[.flexibleLeftMargin,.flexibleRightMargin,.flexibleTopMargin,.flexibleBottomMargin]
         startButton.setTitle("VÀO TRẬN",for:.normal)
@@ -64,6 +65,11 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
         startButton.layer.cornerRadius=8
         startButton.addTarget(self,action:#selector(startMatch),for:.touchUpInside)
         view.addSubview(startButton)
+        qualityButton.frame=CGRect(x:view.bounds.midX-125,y:view.bounds.midY+101,width:250,height:38)
+        qualityButton.autoresizingMask=[.flexibleLeftMargin,.flexibleRightMargin,.flexibleTopMargin,.flexibleBottomMargin]
+        qualityButton.setTitle("ĐỒ HỌA: ỔN ĐỊNH",for:.normal);qualityButton.setTitleColor(.white,for:.normal)
+        qualityButton.addTarget(self,action:#selector(toggleQuality),for:.touchUpInside)
+        view.addSubview(qualityButton)
         if ProcessInfo.processInfo.arguments.contains("--ci-smoke") {
             DispatchQueue.main.asyncAfter(deadline:.now()+1) { [weak self] in self?.startMatch() }
         }
@@ -77,11 +83,16 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
     deinit { display?.invalidate(); NotificationCenter.default.removeObserver(self) }
     @objc private func suspend() { display?.isPaused = true; hud.clearInputs(); last = 0 }
     @objc private func resume() { last = 0; display?.isPaused = game==nil || preparing }
+    @objc private func toggleQuality() {
+        RealArt.enhanced.toggle()
+        qualityButton.setTitle(RealArt.enhanced ? "ĐỒ HỌA: CAO (THỬ NGHIỆM)" : "ĐỒ HỌA: ỔN ĐỊNH",for:.normal)
+    }
     @objc private func startMatch() {
         guard !preparing else{return}
         preparing=true
         hud.isHidden=true
         startButton.isHidden=true
+        qualityButton.isHidden=true
         UserDefaults.standard.set("loading assets",forKey:"launchStage")
         loading.isHidden=false
         loading.text="Đang nạp nhân vật và vật liệu HD…"
@@ -92,6 +103,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
                 self.loading.text="Không thể nạp tài nguyên HD\n"+error
                 self.startButton.setTitle("THỬ LẠI",for:.normal)
                 self.startButton.isHidden=false
+                self.qualityButton.isHidden=false
                 return
             }
             self.loading.text="Đang tạo bản đồ Việt Nam…"
@@ -111,6 +123,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
         UserDefaults.standard.set("creating scene",forKey:"launchStage")
         firstFrame=false;smokeWritten=false
         game=autoreleasepool { Battle() }
+        sceneView.contentScaleFactor=RealArt.enhanced ? 1.5 : 1.0
         sceneView.scene = game.scene
         sceneView.pointOfView = game.camera
         hud.clearInputs()
@@ -118,6 +131,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
         hud.onLook = { [weak self] x,y in self?.game.look(dx: x, dy: y) }
         hud.onReload = { [weak self] in self?.game.reload() }
         hud.onWeapon = { [weak self] in self?.game.switchWeapon() }
+        hud.onPickup = { [weak self] in self?.game.pickup() }
         hud.onHeal = { [weak self] in self?.game.heal() }
         hud.onRestart = { [weak self] in self?.startMatch() }
         last=0;lastHUDUpdate=0
@@ -131,6 +145,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
     nonisolated func renderer(_ renderer: SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
         DispatchQueue.main.async { [weak self] in
             guard let self=self,self.preparing,!self.firstFrame,self.game?.scene === scene else{return}
+            if ProcessInfo.processInfo.arguments.contains("--ci-smoke") { precondition(self.game.testLootFlow(),"Loot flow failed") }
             self.firstFrame=true
             self.preparing=false
             self.loading.isHidden=true
@@ -153,7 +168,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
             UserDefaults.standard.set("battle running",forKey:"launchStage")
             if ProcessInfo.processInfo.arguments.contains("--ci-smoke") {
                 let marker=FileManager.default.temporaryDirectory.appendingPathComponent("langviet-scene-ready.txt")
-                try? "rendered and simulated 3 seconds".write(to:marker,atomically:true,encoding:.utf8)
+                try? "loot flow passed; rendered and simulated 3 seconds".write(to:marker,atomically:true,encoding:.utf8)
             }
         }
     }

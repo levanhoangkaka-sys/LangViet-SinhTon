@@ -14,7 +14,7 @@ extension Battle {
         if collide { obstacle(P(x:x,z:z),w,d,h) }
     }
     func makeMap() {
-        ground(340,340,0,0,-0.035,"grass",tile:4)
+        ground(340,340,0,0,-0.035,"grass",tile:2.4)
         ground(320,7,0,7,0.012,"road",tile:4)
         ground(7,320,-3,0,0.018,"road",tile:4)
         for z:Float in [-104,-48,65,119] { ground(235,4,-26,z,0.024,"earth",tile:3) }
@@ -84,6 +84,7 @@ extension Battle {
                 wall(width,0.78,0.68,p.x,0.39,p.z,"wood")
             }
         }
+        decorateVillage()
         grassPatch()
         // Soft distant ridgelines with varied silhouettes.
         for i in 0..<20 {
@@ -97,7 +98,22 @@ extension Battle {
         // Static ground and architecture are culled by SceneKit.
     }
 
+    func decorateVillage() {
+        if let gate=RealArt.prop("gate") {place(gate,world,-3,0,47);obstacle(P(x:-5.05,z:47),0.9,0.9,3);obstacle(P(x:-0.95,z:47),0.9,0.9,3)}
+        for z in stride(from:-135,through:135,by:25) {
+            if let n=RealArt.prop("pole") {place(n,world,-8,0,Float(z))}
+        }
+        for _ in 0..<70 {
+            let p=P(x:random(-150,150),z:random(-150,150))
+            if blocked(p,1.2) || abs(p.x+3)<7 || abs(p.z-7)<6 || abs(p.x-64)<11 {continue}
+            if let n=RealArt.prop(Bool.random() ? "banana":"bush") {n.eulerAngles.y=random(0,6.28);place(n,world,p.x,0,p.z)}
+        }
+    }
     func roof(w:Float,l:Float,h:Float)->SCNNode {
+        if let n=RealArt.prop("roof") {
+            n.scale=SCNVector3((w+0.9)/7.6,h/1.65,(l+0.84)/6.3)
+            return n
+        }
         let a=w/2+0.45,b=l/2+0.42
         let v:[SCNVector3]=[SCNVector3(-a,0,-b),SCNVector3(0,h,-b),SCNVector3(a,0,-b),SCNVector3(-a,0,b),SCNVector3(0,h,b),SCNVector3(a,0,b)]
         let triangles=[0,4,3,0,1,4,1,5,4,1,2,5,0,2,1,3,4,5,0,3,5,0,5,2]
@@ -154,7 +170,9 @@ extension Battle {
         wall(1.0,0.75,0.72,x-w*0.30,0.375,back+0.7,"wood")
         wall(0.66,1.58,0.48,x+w*0.30,0.79,back+0.4,"wood")
         rooms.append(Obstacle(center:P(x:x,z:z),half:P(x:w/2,z:l/2),height:h))
-        if variant%2==0 { addLoot(P(x:x-0.65,z:z+0.4),kind:variant%6==0 ? 1:0) }
+        if let jar=RealArt.prop("jar") {place(jar,world,x-w*0.40,0,front+1.0)}
+        if variant%3==0,let fence=RealArt.prop("fence") {place(fence,world,x+w*0.55,0,front+2.5);obstacle(P(x:x+w*0.55,z:front+2.5),3.8,0.30,1.3)}
+        lootHouse(P(x:x-0.65,z:z+0.4),variant:variant)
     }
     func communalHouse(x:Float,z:Float) {
         ground(13,10,x,z,0.10,"plaster")
@@ -189,6 +207,10 @@ extension Battle {
     }
     func tree(x:Float,z:Float,bamboo:Bool) {
         let p=P(x:x,z:z)
+        if let n=RealArt.prop(bamboo ? "bamboo":"tree") {
+            let s=random(0.82,1.2);n.scale=SCNVector3(s,s,s);n.eulerAngles.y=random(0,6.28)
+            place(n,world,x,0,z);obstacle(p,bamboo ? 0.75:0.52,bamboo ? 0.75:0.52,5);return
+        }
         let count=bamboo ? 5:1
         for i in 0..<count {
             let dx=bamboo ? Float(i%3)*0.32-0.32:0,dz=bamboo ? Float(i/3)*0.36-0.18:0
@@ -213,7 +235,7 @@ extension Battle {
     }
     func grassPatch() {
         var verts=[SCNVector3](),idx=[Int32]()
-        for _ in 0..<4000 {
+        for _ in 0..<8000 {
             let p=P(x:random(-151,151),z:random(-151,151))
             if blocked(p,0.2)||abs(p.x+3)<5||abs(p.z-7)<5||abs(p.x-64)<8 {continue}
             let h=random(0.12,0.45),a=random(0,6.28),w:Float=0.035
