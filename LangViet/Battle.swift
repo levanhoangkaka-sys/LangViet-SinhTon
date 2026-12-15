@@ -1,0 +1,273 @@
+import UIKit
+import SceneKit
+import simd
+
+struct P {
+    var x: Float; var z: Float
+    static let zero = P(x: 0,z: 0)
+    static func +(a: P,b: P) -> P { P(x:a.x+b.x,z:a.z+b.z) }
+    static func -(a: P,b: P) -> P { P(x:a.x-b.x,z:a.z-b.z) }
+    static func *(a: P,b: Float) -> P { P(x:a.x*b,z:a.z*b) }
+    var length: Float { sqrt(x*x+z*z) }
+    var normalized: P { length > 0.001 ? self * (1/length) : .zero }
+    func dot(_ b: P) -> Float { x*b.x+z*b.z }
+    var yaw: Float { atan2(x,-z) }
+}
+func clamp(_ v: Float,_ lo: Float,_ hi: Float) -> Float { min(hi,max(lo,v)) }
+func lerp(_ a: Float,_ b: Float,_ t: Float) -> Float { a+(b-a)*t }
+func random(_ a: Float,_ b: Float) -> Float { Float.random(in:a...b) }
+func vec(_ p: P,_ y: Float = 0) -> SCNVector3 { SCNVector3(p.x,y,p.z) }
+func rgb(_ r: CGFloat,_ g: CGFloat,_ b: CGFloat) -> UIColor { UIColor(red:r,green:g,blue:b,alpha:1) }
+private var materialCache=[UIColor:SCNMaterial]()
+func solid(_ color: UIColor, emission: UIColor? = nil) -> SCNMaterial {
+    if emission==nil,let cached=materialCache[color] { return cached }
+    let m = SCNMaterial(); m.diffuse.contents = color; m.lightingModel = .lambert
+    if let e = emission { m.emission.contents = e } else { materialCache[color]=m }; return m
+}
+func block(_ w: CGFloat,_ h: CGFloat,_ l: CGFloat,_ color: UIColor, chamfer: CGFloat = 0) -> SCNNode {
+    let g = SCNBox(width:w,height:h,length:l,chamferRadius:chamfer); g.materials = [solid(color)]; return SCNNode(geometry:g)
+}
+func place(_ n: SCNNode,_ parent: SCNNode,_ x: Float,_ y: Float,_ z: Float) { n.position = SCNVector3(x,y,z); parent.addChildNode(n) }
+
+struct Obstacle {
+    let center: P; let half: P; let height: Float
+    func contains(_ p: P,_ r: Float) -> Bool { abs(p.x-center.x)<half.x+r && abs(p.z-center.z)<half.z+r }
+    func ray(_ origin: P,_ dir: P,_ maxD: Float) -> Float? {
+        var near: Float = 0; var far = maxD
+        for (o,d,c,h) in [(origin.x,dir.x,center.x,half.x),(origin.z,dir.z,center.z,half.z)] {
+            if abs(d)<0.0001 { if o<c-h || o>c+h { return nil } }
+            else { let a=(c-h-o)/d; let b=(c+h-o)/d; near=max(near,min(a,b)); far=min(far,max(a,b)); if near>far { return nil } }
+        }; return near
+    }
+}
+
+final class Fighter {
+    let node=SCNNode(); let torso=SCNNode(); let leftLeg=SCNNode(); let rightLeg=SCNNode(); let leftArm=SCNNode(); let rightArm=SCNNode()
+    let name: String
+    var p: P; var hp: Float=100; var yaw: Float=0; var phase: Float=0; var cooldown: Float=0; var think: Float=0; var wander=P.zero
+    var alive: Bool { hp>0 }
+    init(p: P, player: Bool, variant: Int) {
+        self.p=p
+        let names=["Minh","Huy","Linh","Nam","Ph\u{00fa}c","Quang","An","B\u{00ec}nh","Duy","Trang","Th\u{1ea3}o","Khoa","H\u{00e0}","Tu\u{1ea5}n","Long","Ng\u{1ecdc}","H\u{00f2}a","S\u{01a1}n"]
+        name=names[variant%names.count]
+        let shirts=[rgb(0.25,0.36,0.22),rgb(0.20,0.29,0.30),rgb(0.37,0.26,0.20),rgb(0.43,0.37,0.24)]
+        let cloth=player ? rgb(0.14,0.30,0.22) : shirts[variant%shirts.count]
+        let skin=[rgb(0.76,0.54,0.36),rgb(0.66,0.44,0.28),rgb(0.84,0.64,0.46)][variant%3]
+        let pants=rgb(0.22,0.24,0.20); let boots=rgb(0.12,0.12,0.10)
+        place(torso,node,0,0.96,0)
+        place(block(0.49,0.56,0.29,cloth,chamfer:0.07),torso,0,0.20,0)
+        place(block(0.43,0.39,0.12,rgb(0.32,0.35,0.21),chamfer:0.02),torso,0,0.20,-0.15)
+        place(block(0.40,0.43,0.20,rgb(0.24,0.23,0.16),chamfer:0.05),torso,0,0.16,0.23)
+        for i in [-1,1] { place(block(0.13,0.17,0.12,rgb(0.20,0.20,0.15)),torso,Float(i)*0.12,0.11,-0.24) }
+        let head=SCNSphere(radius:0.20); head.segmentCount=12; head.materials=[solid(skin)]
+        let face=SCNNode(geometry:head); face.scale=SCNVector3(0.86,1.08,0.88); place(face,torso,0,0.64,0)
+        let hair=SCNSphere(radius:0.19); hair.segmentCount=10; hair.materials=[solid(rgb(0.10,0.09,0.08))]
+        let cap=SCNNode(geometry:hair); cap.scale=SCNVector3(0.95,0.48,0.98); place(cap,torso,0,0.77,0.015)
+        for i in [-1,1] { place(block(0.032,0.022,0.025,.black),torso,Float(i)*0.065,0.665,-0.152) }
+        if variant%3==0 || player {
+            let helmet=SCNSphere(radius:0.22); helmet.segmentCount=12; helmet.materials=[solid(rgb(0.28,0.32,0.20))]
+            let hn=SCNNode(geometry:helmet); hn.scale=SCNVector3(1,0.55,1); place(hn,torso,0,0.78,0)
+            place(block(0.43,0.045,0.46,rgb(0.26,0.30,0.19),chamfer:0.02),torso,0,0.745,-0.015)
+        }
+        for (i,leg) in [(-1,leftLeg),(1,rightLeg)] {
+            place(leg,node,Float(i)*0.135,0.93,0)
+            place(block(0.205,0.67,0.22,pants,chamfer:0.035),leg,0,-0.33,0)
+            place(block(0.225,0.19,0.35,boots,chamfer:0.025),leg,0,-0.78,-0.055)
+        }
+        for (i,arm) in [(-1,leftArm),(1,rightArm)] {
+            place(arm,torso,Float(i)*0.32,0.39,0)
+            place(block(0.17,0.35,0.18,cloth,chamfer:0.03),arm,0,-0.14,-0.01)
+            place(block(0.14,0.32,0.14,skin,chamfer:0.035),arm,0,-0.37,-0.04)
+            arm.eulerAngles.x = 0.95
+        }
+        let gun=SCNNode(); let steel=rgb(0.11,0.13,0.13)
+        place(block(0.105,0.16,0.54,steel,chamfer:0.015),gun,0,0,0)
+        place(block(0.07,0.07,0.39,steel),gun,0,0.02,-0.43)
+        place(block(0.13,0.09,0.26,rgb(0.29,0.20,0.12)),gun,0,0.02,0.36)
+        place(block(0.08,0.20,0.13,steel),gun,0,-0.13,0.015)
+        place(gun,torso,0.19,0.17,-0.48)
+        node.position=vec(p)
+    }
+    func animate(dt: Float,speed: Float) {
+        node.position=vec(p); node.eulerAngles.y = -yaw
+        phase += dt * (4+speed*1.7)
+        let a: Float = speed>0.2 ? min(0.72,speed*0.115) : 0
+        leftLeg.eulerAngles.x=sin(phase)*a; rightLeg.eulerAngles.x = -sin(phase)*a
+        torso.position.y = 0.96 + abs(sin(phase))*a*0.055
+    }
+    func fall() { node.runAction(.sequence([.group([.rotateTo(x: .pi/2,y:CGFloat(-yaw),z:0,duration:0.28,usesShortestUnitArc:true),.moveBy(x:0,y:0.15,z:0,duration:0.28)]),.wait(duration:1.8),.fadeOut(duration:0.5),.removeFromParentNode()])) }
+}
+
+struct Gun {
+    let name: String; let capacity: Int; let damage: Float; let interval: Float; let range: Float; let spread: Float
+}
+final class Loot {
+    let node: SCNNode; let p: P; let kind: Int
+    init(p:P,kind:Int) {
+        self.p=p; self.kind=kind
+        node=block(0.70,0.36,0.53,kind==0 ? rgb(0.78,0.61,0.17) : rgb(0.24,0.63,0.36),chamfer:0.08)
+        node.position=vec(p,0.25)
+        let strap=block(0.19,0.37,0.55,kind==0 ? rgb(0.28,0.25,0.16) : .white); place(strap,node,0,0,0)
+        node.runAction(.repeatForever(.sequence([.moveBy(x:0,y:0.09,z:0,duration:0.65),.moveBy(x:0,y:-0.09,z:0,duration:0.65)])))
+    }
+}
+
+final class Battle {
+    let scene=SCNScene(); let camera=SCNNode(); let world=SCNNode()
+    let player=Fighter(p:P(x:0,z:34),player:true,variant:0)
+    var bots=[Fighter](); var obstacles=[Obstacle](); var loot=[Loot]()
+    let guns=[Gun(name:"VT-31",capacity:30,damage:26,interval:0.125,range:62,spread:0.023),Gun(name:"SM-9",capacity:45,damage:17,interval:0.085,range:35,spread:0.036),Gun(name:"DX-7",capacity:10,damage:55,interval:0.48,range:90,spread:0.009)]
+    var weapon=0; var magazines=[30,45,10]; var reserves=[120,135,40]; var meds=2
+    var kills=0; var elapsed:Float=0; var zoneRadius:Float=75; var zoneCenter=P.zero; var zoneStage=0; var zoneTime:Float=24
+    var stamina:Float=100; var yaw:Float=0; var pitch:Float=0.04; var cameraReady=false; var fireTimer:Float=0; var reloadTimer:Float=0; var hitFlash:Float=0; var hurtFlash:Float=0
+    var notice="Sinh tồn đến cuối cùng!"; var noticeTimer:Float=4; var result:String?; var outside=false
+    private let ring=SCNNode(); private let zoneRim=SCNNode(); private var lastRadius:Float = -1
+    var aliveCount:Int { bots.filter{$0.alive}.count+(player.alive ? 1 : 0) }
+    var gun:Gun { guns[weapon] }
+    var zoneCountdown:Int { max(0,Int(ceil(zoneTime))) }
+    init() {
+        scene.rootNode.addChildNode(world)
+        scene.background.contents=rgb(0.65,0.77,0.80)
+        scene.fogColor=rgb(0.65,0.77,0.80); scene.fogStartDistance=52; scene.fogEndDistance=135
+        let amb=SCNNode(); amb.light=SCNLight(); amb.light?.type = .ambient; amb.light?.intensity=480; amb.light?.color=rgb(0.77,0.83,0.94); scene.rootNode.addChildNode(amb)
+        let sun=SCNNode(); sun.light=SCNLight(); sun.light?.type = .directional; sun.light?.color=rgb(1,0.91,0.76); sun.light?.intensity=1150; sun.light?.castsShadow=true; sun.light?.shadowMapSize=CGSize(width:1024,height:1024); sun.light?.shadowRadius=2; sun.eulerAngles=SCNVector3(-0.9,-0.6,0); scene.rootNode.addChildNode(sun)
+        camera.camera=SCNCamera(); camera.camera?.fieldOfView=64; camera.camera?.zNear=0.15; camera.camera?.zFar=185; camera.camera?.wantsHDR=false; scene.rootNode.addChildNode(camera)
+        makeMap(); world.addChildNode(player.node)
+        for i in 0..<17 { let p=spawn(minDistance:13); let bot=Fighter(p:p,player:false,variant:i+1); bot.yaw=random(-.pi,.pi); bot.wander=P(x:random(-1,1),z:random(-1,1)).normalized; bot.cooldown=random(0.1,1.5); world.addChildNode(bot.node); bots.append(bot) }
+        for i in 0..<29 { addLoot(spawn(minDistance:3),kind:i%4==0 ? 1 : 0) }
+        addLoot(P(x:2,z:30),kind:0); addLoot(P(x:-2,z:30),kind:1)
+        world.addChildNode(ring); world.addChildNode(zoneRim); updateRing(); updateCamera(dt:1,aim:false)
+    }
+    func obstacle(_ p:P,_ w:Float,_ l:Float,_ h:Float) { obstacles.append(Obstacle(center:p,half:P(x:w/2,z:l/2),height:h)) }
+    func blocked(_ p:P,_ r:Float=0.43) -> Bool { abs(p.x)>77 || abs(p.z)>77 || obstacles.contains{$0.contains(p,r)} }
+    func spawn(minDistance:Float) -> P {
+        for _ in 0..<300 { let p=P(x:random(-66,66),z:random(-66,66)); if !blocked(p,1) && (p-player.p).length>minDistance && (p-zoneCenter).length<72 && !bots.contains(where:{($0.p-p).length<3}) { return p } }; return P(x:0,z:0)
+    }
+    func move(_ a:Fighter,_ delta:P) {
+        var p=a.p; let px=P(x:p.x+delta.x,z:p.z); if !blocked(px) { p=px }
+        let pz=P(x:p.x,z:p.z+delta.z); if !blocked(pz) { p=pz }; a.p=p
+    }
+    func look(dx:CGFloat,dy:CGFloat) { guard result==nil else{return}; yaw+=Float(dx)*0.007; pitch=clamp(pitch-Float(dy)*0.003,-0.28,0.46) }
+    func show(_ s:String) { notice=s; noticeTimer=2.4 }
+    func switchWeapon() { guard result==nil else{return}; weapon=(weapon+1)%guns.count; reloadTimer=0; fireTimer=0.18; show(gun.name) }
+    func reload() { guard result==nil,reloadTimer<=0,magazines[weapon]<gun.capacity,reserves[weapon]>0 else{return}; reloadTimer=1.65; GameAudio.shared.play("reload"); show("Đang nạp đạn") }
+    func heal() { guard result==nil,meds>0,player.hp<100 else{return}; meds-=1; player.hp=min(100,player.hp+40); show("Đã hồi máu +40") }
+    func addLoot(_ p:P,kind:Int) { let l=Loot(p:p,kind:kind); world.addChildNode(l.node); loot.append(l) }
+    func visibleDistance(_ origin:P,_ dir:P,_ limit:Float) -> Float {
+        var d=limit; for o in obstacles where o.height>0.85 { if let v=o.ray(origin,dir,d) { d=min(d,v) } }; return d
+    }
+    func trace(from:SCNVector3,to:SCNVector3,color:UIColor) {
+        let a=SIMD3<Float>(from.x,from.y,from.z),b=SIMD3<Float>(to.x,to.y,to.z),v=b-a; let len=simd_length(v); guard len>0.05 else{return}
+        let g=SCNCylinder(radius:0.023,height:CGFloat(len)); g.radialSegmentCount=5; let m=solid(color,emission:color); g.materials=[m]; let n=SCNNode(geometry:g); n.simdPosition=(a+b)*0.5; n.simdOrientation=simd_quatf(from:SIMD3<Float>(0,1,0),to:simd_normalize(v)); world.addChildNode(n); n.runAction(.sequence([.fadeOut(duration:0.09),.removeFromParentNode()]))
+    }
+    func hit(_ target:Fighter,damage:Float,byPlayer:Bool) {
+        guard target.alive else{return}; target.hp=max(0,target.hp-damage)
+        if target === player { hurtFlash=0.36 }
+        if byPlayer { hitFlash=0.22; GameAudio.shared.play("hit") }
+        if !target.alive {
+            if target === player { result="BẠN ĐÃ BỊ LOẠI"; return }
+            target.fall(); addLoot(target.p,kind:Int.random(in:0...3)==0 ? 1 : 0)
+            if byPlayer { kills+=1; show("Hạ gục \(target.name) +1") }
+        }
+    }
+    func fire(aim:Bool) {
+        guard fireTimer<=0,reloadTimer<=0 else{return}
+        if magazines[weapon]==0 { reload(); if reserves[weapon]==0 { show("Hết đạn"); fireTimer=0.35 }; return }
+        magazines[weapon]-=1; fireTimer=gun.interval; GameAudio.shared.play("shot")
+        let spread=gun.spread*(aim ? 0.45 : 1.0)
+        let forward=P(x:sin(yaw),z:-cos(yaw))
+        let cameraP=P(x:camera.position.x,z:camera.position.z)
+        let viewTarget=player.p+forward*14
+        let viewDir=(viewTarget-cameraP).normalized
+        let shotYaw=viewDir.yaw+random(-spread,spread)
+        let dir=P(x:sin(shotYaw),z:-cos(shotYaw))
+        let origin=player.p+forward*0.45
+        let verticalSlope=(1.42+pitch*5-camera.position.y)/max(1,(viewTarget-cameraP).length)
+        var maxD=gun.range; var target:Fighter?
+        for b in bots where b.alive {
+            let q=b.p-cameraP; let along=q.dot(dir); let shotY=camera.position.y+along*verticalSlope
+            if along>0 && along<maxD && shotY>0.12 && shotY<1.86 && (q-dir*along).length < (aim ? 0.55 : 0.65) {
+                let muzzleVector=b.p-origin; let d=muzzleVector.length
+                if visibleDistance(origin,muzzleVector.normalized,d)>=d-0.25 { target=b; maxD=along }
+            }
+        }
+        if let t=target { hit(t,damage:gun.damage,byPlayer:true); trace(from:vec(origin,1.25),to:vec(t.p,1.22),color:rgb(1,0.80,0.29)) }
+        else { let d=visibleDistance(origin,dir,gun.range); trace(from:vec(origin,1.25),to:vec(origin+dir*d,max(0.08,1.25+verticalSlope*d)),color:rgb(1,0.80,0.29)) }
+
+    }
+    private func updateCamera(dt:Float,aim:Bool) {
+        let f=P(x:sin(yaw),z:-cos(yaw)); let right=P(x:cos(yaw),z:sin(yaw)); let dist:Float=aim ? 2.75 : 5.65
+        let offset=f * -dist+right*(aim ? 0.80 : 0.66); var cameraPos=player.p+offset
+        // Pull the camera forward when a wall lies behind the player.
+        let d=visibleDistance(player.p,offset.normalized,offset.length)
+        if d<offset.length { cameraPos=player.p+offset.normalized*max(0.4,d-0.22) }
+        let goal=vec(cameraPos,aim ? 2.10+pitch : 3.12+pitch*2)
+        let t:Float=cameraReady ? min(1,dt*18) : 1; cameraReady=true
+        let old=camera.position; camera.position=SCNVector3(lerp(old.x,goal.x,t),lerp(old.y,goal.y,t),lerp(old.z,goal.z,t))
+        let target=player.p+f*14; camera.look(at:vec(target,1.42+pitch*5))
+        camera.camera?.fieldOfView=CGFloat(lerp(Float(camera.camera?.fieldOfView ?? 64),aim ? 43 : 64,t))
+    }
+    func updateRing() {
+        if abs(zoneRadius-lastRadius)<0.3 { return }; lastRadius=zoneRadius
+        ring.geometry=nil; zoneRim.geometry=nil
+        let g=SCNTorus(ringRadius:CGFloat(zoneRadius),pipeRadius:0.15); g.ringSegmentCount=96; g.pipeSegmentCount=6; g.materials=[solid(rgb(0.19,0.75,1),emission:rgb(0.05,0.22,0.45))]; ring.geometry=g; ring.position=vec(zoneCenter,0.18)
+        let wall=SCNCylinder(radius:CGFloat(zoneRadius),height:4); wall.radialSegmentCount=96
+        let mat=SCNMaterial(); mat.diffuse.contents=rgb(0.12,0.62,1).withAlphaComponent(0.075); mat.lightingModel = .constant; mat.isDoubleSided=true; mat.writesToDepthBuffer=false
+        let invisible=SCNMaterial(); invisible.transparency=0; invisible.writesToDepthBuffer=false; wall.materials=[mat,invisible,invisible]; zoneRim.geometry=wall; zoneRim.position=vec(zoneCenter,2)
+    }
+    func advanceZone(_ dt:Float) {
+        let radii:[Float]=[75,55,38,24,12,5]
+        let durations:[Float]=[24,32,30,25,22,18]
+        zoneTime-=dt
+        if zoneTime<=0 && zoneStage<radii.count-1 { zoneStage+=1; zoneTime=durations[zoneStage]; show("Vòng bo đang thu hẹp!") }
+        if zoneStage>0 { let progress=clamp(1-zoneTime/durations[zoneStage],0,1); zoneRadius=lerp(radii[zoneStage-1],radii[zoneStage],progress) }
+        outside=(player.p-zoneCenter).length>zoneRadius
+        if outside { player.hp=max(0,player.hp-dt*(3+Float(zoneStage)*2)); hurtFlash=max(hurtFlash,0.12); if !player.alive { result="BẠN ĐÃ BỊ LOẠI" } }
+        updateRing()
+    }
+    func step(dt:Float,move input:P,firing:Bool,sprint:Bool,aim:Bool) {
+        guard result==nil else{return}
+        elapsed+=dt; fireTimer=max(0,fireTimer-dt); hitFlash=max(0,hitFlash-dt); hurtFlash=max(0,hurtFlash-dt); noticeTimer=max(0,noticeTimer-dt)
+        if reloadTimer>0 { reloadTimer-=dt; if reloadTimer<=0 { reloadTimer=0; let n=min(gun.capacity-magazines[weapon],reserves[weapon]); magazines[weapon]+=n; reserves[weapon]-=n } }
+        let running=sprint && stamina>1 && input.length>0.1 && !aim
+        stamina=clamp(stamina+dt*(running ? -19 : 13),0,100)
+        let f=P(x:sin(yaw),z:-cos(yaw)),r=P(x:cos(yaw),z:sin(yaw)); let movement=r*input.x+f*input.z
+        let speed:Float=(running ? 8.4 : aim ? 2.7 : 5.0)*min(1,input.length)
+        move(player,movement.normalized*speed*dt); player.yaw=yaw; player.animate(dt:dt,speed:speed)
+        updateCamera(dt:dt,aim:aim)
+        if firing { fire(aim:aim) }
+        for i in loot.indices.reversed() where (loot[i].p-player.p).length<1.65 {
+            let l=loot.remove(at:i); l.node.removeFromParentNode(); GameAudio.shared.play("pickup")
+            if l.kind==0 { for j in reserves.indices { reserves[j]+=guns[j].capacity }; show("+ Đạn dược") } else { meds+=1; show("+ Túi cứu thương") }
+        }
+        advanceZone(dt)
+        if result != nil { return }
+        for b in bots where b.alive {
+            if (b.p-zoneCenter).length>zoneRadius { hit(b,damage:dt*(3+Float(zoneStage)*2),byPlayer:false); if !b.alive { continue } }
+            b.cooldown-=dt; b.think-=dt
+            var target:Fighter?; var nearest:Float=44
+            if player.alive { let d=(player.p-b.p).length; if d<nearest && visibleDistance(b.p,(player.p-b.p).normalized,d)>=d-0.25 { target=player; nearest=d } }
+            for other in bots where other !== b && other.alive { let q=other.p-b.p; let d=q.length; if d<nearest && d>0.01 && visibleDistance(b.p,q.normalized,d)>=d-0.25 { target=other; nearest=d } }
+            var dir=P.zero; var speed:Float=2.6
+            if (b.p-zoneCenter).length>zoneRadius-5 { dir=(zoneCenter-b.p).normalized; speed=4.2 }
+            else if let t=target {
+                let q=t.p-b.p; b.yaw=q.yaw
+                if nearest>11 { dir=q.normalized; speed=3.0 } else if nearest<5 { dir=q.normalized * -0.65 } else { dir=P(x:q.z,z:-q.x).normalized*0.55 }
+                if b.cooldown<=0 && nearest<39 {
+                    b.cooldown=random(0.8,1.8)
+                    let accuracy=clamp(0.78-nearest*0.012,0.18,0.75); let didHit=random(0,1)<accuracy
+                    let end=didHit ? t.p : t.p+P(x:random(-2.3,2.3),z:random(-2.3,2.3))
+                    trace(from:vec(b.p,1.26),to:vec(end,1.25),color:rgb(1,0.45,0.19))
+                    if didHit { hit(t,damage:random(7,15),byPlayer:false) }
+                }
+            } else {
+                if b.think<=0 { b.think=random(1,3); b.wander=(P(x:random(-1,1),z:random(-1,1))+(zoneCenter-b.p).normalized*0.5).normalized }
+                dir=b.wander; b.yaw=dir.yaw
+            }
+            let old=b.p; move(b,dir*speed*dt)
+            if dir.length>0.2 && (b.p-old).length<0.004 { let side=P(x:dir.z,z:-dir.x); move(b,side*speed*dt); b.wander=side; b.think=0.5 }
+            if target==nil && dir.length>0.1 { b.yaw=dir.yaw }; b.animate(dt:dt,speed:dir.length*speed)
+        }
+        if player.alive && bots.allSatisfy({!$0.alive}) { result="CHIẾN THẮNG!" }
+    }
+}

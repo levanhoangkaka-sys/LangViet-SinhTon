@@ -1,0 +1,9 @@
+build/
+DerivedData/
+Payload/
+*.ipa
+*.xcuserstate
+xcuserdata/
+.DS_Store
+LangViet/*.wav
+LangViet/Assets.xcassets/AppIcon.appiconset/Icon.png

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['LangViet.xcodeproj/**', 'LangViet/**', 'source.zip.b64']
+    paths: ['LangViet.xcodeproj/**', 'LangViet/**', 'scripts/**', '.github/workflows/build-ios.yml']
 permissions:
   contents: read
 jobs:
@@ -12,21 +12,27 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Restore source if packaged
+      - name: Prepare assets
+        run: python3 scripts/prepare_assets.py
+      - name: Compile iOS device app
         run: |
-          if [ -f source.zip.b64 ]; then
-            base64 -D -i source.zip.b64 -o source.zip
-            unzip -q source.zip
-            cd LangVietSurvival
-          fi
-      - name: Compile and package
+          set -o pipefail
+          xcodebuild -project LangViet.xcodeproj -scheme LangViet -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
+      - name: Package unsigned IPA
         run: |
-          if [ -d LangVietSurvival ]; then cd LangVietSurvival; fi
-          xcodebuild -project LangViet.xcodeproj -scheme LangViet -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/LangViet.app Payload/
-          zip -qr "$GITHUB_WORKSPACE/LangViet-unsigned.ipa" Payload
+          zip -qr LangViet-unsigned.ipa Payload
+          unzip -t LangViet-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: LangViet-unsigned
           path: LangViet-unsigned.ipa
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 7
