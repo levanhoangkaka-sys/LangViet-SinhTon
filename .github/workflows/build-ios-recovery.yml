@@ -1,0 +1,98 @@
+name: World HD v0.5 recovery (macOS 15)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-ios-recovery.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: langviet-ios-hd
+  cancel-in-progress: false
+jobs:
+  build:
+    name: Compile and package IPA (macOS)
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify macOS and Xcode runner
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcodebuild -showsdks
+      - uses: actions/download-artifact@v4
+        with:
+          name: hd-art-inputs
+          run-id: 49605793411
+          github-token: ${{ github.token }}
+          path: .
+      - name: Restore verified game resources
+        run: |
+          set -euo pipefail
+          tar -xzf hd-art-inputs.tar.gz
+          rm hd-art-inputs.tar.gz
+          df -h .
+          test -s LangViet/Art/hero.glb
+          test -s LangViet/Art/manifest.json
+      - name: Compile iOS device app
+        run: |
+          set -o pipefail
+          xcodebuild -project LangViet.xcodeproj -scheme LangViet -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
+      - name: Package and verify unsigned IPA
+        run: |
+          set -euo pipefail
+          mkdir -p Payload
+          mv build/Build/Products/Release-iphoneos/LangViet.app Payload/
+          test -s Payload/LangViet.app/Art/hero.glb
+          test -s Payload/LangViet.app/Art/bot_a.glb
+          test -s Payload/LangViet.app/Art/bot_b.glb
+          test -s Payload/LangViet.app/Art/manifest.json
+          file Payload/LangViet.app/LangViet
+          test -s Payload/LangViet.app/Art/Mobile/bot_a/idle0.bin
+          test -s Payload/LangViet.app/Art/Mobile/bot_b/idle0.bin
+          test -s Payload/LangViet.app/Art/Mobile/manifest.json
+          test -s Payload/LangViet.app/Art/Environment/roof/idle0.bin
+          test -s Payload/LangViet.app/Art/Environment/manifest.json
+          test -s Payload/LangViet.app/Art/World/height.f32
+          test -s Payload/LangViet.app/Art/World/11_11/color.jpg
+          test -s Payload/LangViet.app/Art/Mobile/hero/idle0.bin
+          otool -L Payload/LangViet.app/LangViet | tee linked-frameworks.log
+          if grep -F GLTFKit2 linked-frameworks.log; then echo 'Unexpected GLTF runtime dependency'; exit 1; fi
+          zip -1qr LangViet-WorldHD-v0.5-unsigned.ipa Payload
+          unzip -tq LangViet-WorldHD-v0.5-unsigned.ipa
+          bytes=$(stat -f%z LangViet-WorldHD-v0.5-unsigned.ipa)
+          echo "Actual compressed IPA bytes: $bytes"
+          test "$bytes" -ge 700000000 || { echo 'IPA is below requested 700 MB; do not release'; exit 1; }
+          du -sh Payload/LangViet.app LangViet-WorldHD-v0.5-unsigned.ipa
+          rm -rf Payload build
+          df -h .
+      - name: Run first-frame and battle smoke test
+        run: |
+          bash scripts/smoke_ios.sh
+          grep -F 'full local flow passed; 144 world chunks; loot flow passed; rendered and simulated 3 seconds' smoke/result.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LangViet-WorldHD-v0.5-unsigned
+          path: LangViet-WorldHD-v0.5-unsigned.ipa
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-smoke
+          path: smoke/
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: |
+            build.log
+            linked-frameworks.log
+          if-no-files-found: ignore
+          retention-days: 7
