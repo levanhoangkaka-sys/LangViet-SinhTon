@@ -55,7 +55,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
         loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nĐang nạp mô hình và vật liệu HD…"
         view.addSubview(loading)
         hud.isHidden=true
-        loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nSINH TỒN • 0.3"
+        loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nSÔNG HỒNG • 0.4 WORLD HD"
         startButton.frame=CGRect(x:view.bounds.midX-105,y:view.bounds.midY+42,width:210,height:48)
         startButton.autoresizingMask=[.flexibleLeftMargin,.flexibleRightMargin,.flexibleTopMargin,.flexibleBottomMargin]
         startButton.setTitle("VÀO TRẬN",for:.normal)
@@ -67,7 +67,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
         view.addSubview(startButton)
         qualityButton.frame=CGRect(x:view.bounds.midX-125,y:view.bounds.midY+101,width:250,height:38)
         qualityButton.autoresizingMask=[.flexibleLeftMargin,.flexibleRightMargin,.flexibleTopMargin,.flexibleBottomMargin]
-        qualityButton.setTitle("ĐỒ HỌA: ỔN ĐỊNH",for:.normal);qualityButton.setTitleColor(.white,for:.normal)
+        qualityButton.setTitle("ĐỒ HỌA: HD CÂN BẰNG",for:.normal);qualityButton.setTitleColor(.white,for:.normal)
         qualityButton.addTarget(self,action:#selector(toggleQuality),for:.touchUpInside)
         view.addSubview(qualityButton)
         if ProcessInfo.processInfo.arguments.contains("--ci-smoke") {
@@ -85,7 +85,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
     @objc private func resume() { last = 0; display?.isPaused = game==nil || preparing }
     @objc private func toggleQuality() {
         RealArt.enhanced.toggle()
-        qualityButton.setTitle(RealArt.enhanced ? "ĐỒ HỌA: CAO (THỬ NGHIỆM)" : "ĐỒ HỌA: ỔN ĐỊNH",for:.normal)
+        qualityButton.setTitle(RealArt.enhanced ? "ĐỒ HỌA: ULTRA (THỬ NGHIỆM)" : "ĐỒ HỌA: HD CÂN BẰNG",for:.normal)
     }
     @objc private func startMatch() {
         guard !preparing else{return}
@@ -123,7 +123,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
         UserDefaults.standard.set("creating scene",forKey:"launchStage")
         firstFrame=false;smokeWritten=false
         game=autoreleasepool { Battle() }
-        sceneView.contentScaleFactor=RealArt.enhanced ? 1.5 : 1.0
+        sceneView.contentScaleFactor=RealArt.enhanced ? 2.0 : 1.5
         sceneView.scene = game.scene
         sceneView.pointOfView = game.camera
         hud.clearInputs()
@@ -168,7 +168,7 @@ final class GameController: UIViewController, SCNSceneRendererDelegate {
             UserDefaults.standard.set("battle running",forKey:"launchStage")
             if ProcessInfo.processInfo.arguments.contains("--ci-smoke") {
                 let marker=FileManager.default.temporaryDirectory.appendingPathComponent("langviet-scene-ready.txt")
-                try? "loot flow passed; rendered and simulated 3 seconds".write(to:marker,atomically:true,encoding:.utf8)
+                try? "144 world chunks; loot flow passed; rendered and simulated 3 seconds".write(to:marker,atomically:true,encoding:.utf8)
             }
         }
     }

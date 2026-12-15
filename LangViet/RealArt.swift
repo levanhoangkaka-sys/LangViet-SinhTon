@@ -1,6 +1,7 @@
 import UIKit
 import SceneKit
 import ImageIO
+import simd
 
 // Read only pre-baked, validated geometry. No GLTF runtime parser, skinner,
 // morph targets, environment-map preprocessing or PBR shaders on this path.
@@ -33,14 +34,14 @@ private final class MobileMesh {
     init?(folder:URL) {
         guard let metadata=try? Data(contentsOf:folder.appendingPathComponent("mesh.json")),
               let spec=try? JSONDecoder().decode(MobileMeshSpec.self,from:metadata),
-              spec.version==1, spec.vertexCount>0, spec.vertexCount<=25000,
-              spec.triangles>0,spec.triangles<=30000,
+              spec.version==1, spec.vertexCount>0, spec.vertexCount<=85000,
+              spec.triangles>0,spec.triangles<=140000,
               let bytes=try? Data(contentsOf:folder.appendingPathComponent("uv.bin")),
               bytes.count==spec.vertexCount*8,
               !spec.materials.isEmpty,spec.materials.count<=24 else{return nil}
         var es=[SCNGeometryElement](),ms=[SCNMaterial]()
         for m in spec.materials {
-            guard m.count>0,m.count%3==0,m.count<=90000,m.color.count==4,
+            guard m.count>0,m.count%3==0,m.count<=420000,m.color.count==4,
                   let indices=try? Data(contentsOf:folder.appendingPathComponent(m.indices)),
                   indices.count==m.count*4 else{return nil}
             let valid=indices.withUnsafeBytes{raw -> Bool in
@@ -89,7 +90,7 @@ private final class MobileMesh {
         let g=SCNGeometry(sources:[positions,normals,uv],elements:elements)
         g.materials=materials
         frames[file]=g;frameOrder.append(file)
-        if frameOrder.count>20 {let old=frameOrder.removeFirst();frames.removeValue(forKey:old)}
+        if frameOrder.count>(spec.vertexCount>25000 ? 8:20) {let old=frameOrder.removeFirst();frames.removeValue(forKey:old)}
         return g
     }
 }
@@ -100,6 +101,10 @@ enum RealArt {
     private static var boxes=[String:SCNBox]()
     private static var environment=[String:MobileMesh]()
     static var enhanced=false
+    static let mapPreview:UIImage? = {
+        guard let url=Bundle.main.resourceURL?.appendingPathComponent("Art/World/overview.jpg") else{return nil}
+        return decodeImage(url,maxSize:768)
+    }()
     static func prop(_ name:String)->SCNNode? {
         if let mesh=environment[name],let g=mesh.geometry(clip:"idle",index:0) {return SCNNode(geometry:g)}
         guard let base=Bundle.main.resourceURL?.appendingPathComponent("Art/Environment"),let mesh=MobileMesh(folder:base.appendingPathComponent(name)),let g=mesh.geometry(clip:"idle",index:0) else{return nil}
@@ -113,6 +118,7 @@ enum RealArt {
     }
     static func prepare(_ completion:@escaping (String?)->Void) {
         guard let resource=Bundle.main.resourceURL else{completion("Không tìm thấy thư mục tài nguyên");return}
+        guard WorldHeight.load() else{completion("Thiếu bản đồ địa hình 768m");return}
         let base=resource.appendingPathComponent("Art/Mobile")
         for name in ["bot_a","bot_b"] where models[name]==nil {
             guard let model=autoreleasepool(invoking:{MobileMesh(folder:base.appendingPathComponent(name))}) else {
@@ -120,13 +126,16 @@ enum RealArt {
             }
             models[name]=model
         }
+        if RealArt.enhanced && models["hero"]==nil {
+            models["hero"]=autoreleasepool{MobileMesh(folder:base.appendingPathComponent("hero"))}
+        }
         completion(nil)
     }
     static func modelKey(player:Bool,variant:Int)->String {
         player ? "hero" : (variant%2==0 ? "bot_a" : "bot_b")
     }
     static func makeHero()->RealActor? {
-        guard let mesh=models["bot_a"] else{return nil}
+        guard let mesh=(enhanced ? models["hero"] : nil) ?? models["bot_a"] else{return nil}
         return RealActor(mesh:mesh)
     }
     static func borrowBot(_ key:String)->RealActor? {
@@ -142,7 +151,7 @@ enum RealArt {
     }
     static func resetActorPool() {
         actorPool.removeAll();actorCounts.removeAll()
-        materials.removeAll();boxes.removeAll()
+        materials.removeAll();boxes.removeAll();environment.removeAll()
     }
     static func decodeImage(_ url:URL,maxSize:Int)->UIImage? {
         guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
@@ -154,7 +163,7 @@ enum RealArt {
     }
     static func image(_ name:String)->UIImage? {
         if let i=images[name] {return i}
-        guard let url=file(name,"jpg"),let i=decodeImage(url,maxSize:1024) else{return nil}
+        guard let url=file(name,"jpg"),let i=decodeImage(url,maxSize:enhanced ? 2048:1024) else{return nil}
         images[name]=i;return i
     }
     static func surface(_ id:String,u:CGFloat=1,v:CGFloat=1)->SCNMaterial {
@@ -163,7 +172,7 @@ enum RealArt {
         if let m=materials[key] {return m}
         let m=SCNMaterial();m.lightingModel = .lambert
         m.diffuse.contents=(image(id+"_diff") as Any?) ?? UIColor(white:0.45,alpha:1)
-        if enhanced && ["roof","wood","brick","plaster"].contains(id) {
+        if ["roof","wood","brick","plaster"].contains(id) {
             m.lightingModel = .blinn
             m.normal.contents=image(id+"_nor");m.normal.wrapS = .repeat;m.normal.wrapT = .repeat
             m.normal.contentsTransform=SCNMatrix4MakeScale(Float(repeatU),Float(repeatV),1)
@@ -226,4 +235,113 @@ final class RealActor {
         guard armed,action==nil,mesh.spec.clips[name] != nil else{return}
         action=name;time=0;frameIndex = -1
     }
+}
+
+// Original streamed world. Keep the large source textures on disk,
+// 256px previews for distant chunks, and only a few detailed tiles resident.
+enum WorldHeight {
+    private static var values=[Float]()
+    static func load()->Bool {
+        guard let url=Bundle.main.resourceURL?.appendingPathComponent("Art/World/height.f32"),
+              let d=try? Data(contentsOf:url),d.count==385*385*4 else{return false}
+        values=d.withUnsafeBytes{Array($0.bindMemory(to:Float.self))}
+        return values.allSatisfy{$0.isFinite}
+    }
+    static func at(_ p:P)->Float {
+        guard values.count==385*385 else{return 0}
+        let x=clamp((p.x+384)/2,0,383.999),z=clamp((p.z+384)/2,0,383.999)
+        let ix=Int(x),iz=Int(z);let a=x-Float(ix),b=z-Float(iz)
+        return lerp(lerp(values[iz*385+ix],values[iz*385+ix+1],a),lerp(values[(iz+1)*385+ix],values[(iz+1)*385+ix+1],a),b)
+    }
+}
+final class WorldTile {
+    let x:Int,z:Int;let node=SCNNode();let material=SCNMaterial()
+    let folder:URL;let preview:UIImage?
+    var level=0
+    var center:P { P(x:Float(x*64-352),z:Float(z*64-352)) }
+    init(x:Int,z:Int,base:URL) {
+        self.x=x;self.z=z
+        folder=base.appendingPathComponent("\(x)_\(z)")
+        preview=RealArt.decodeImage(folder.appendingPathComponent("preview.jpg"),maxSize:256)
+        let n=32
+        var vs=[SCNVector3](),ns=[SCNVector3](),uv=[CGPoint](),idx=[Int32]()
+        vs.reserveCapacity(1089);ns.reserveCapacity(1089);uv.reserveCapacity(1089)
+        for iz in 0...n {for ix in 0...n {
+            let p=P(x:Float(x*64-384+ix*2),z:Float(z*64-384+iz*2))
+            let h=WorldHeight.at(p)
+            vs.append(SCNVector3(Float(ix*2),h,Float(iz*2)))
+            let dx=WorldHeight.at(p+P(x:1,z:0))-WorldHeight.at(p-P(x:1,z:0))
+            let dz=WorldHeight.at(p+P(x:0,z:1))-WorldHeight.at(p-P(x:0,z:1))
+            let normal=simd_normalize(SIMD3<Float>(-dx,2,-dz))
+            ns.append(SCNVector3(normal.x,normal.y,normal.z))
+            uv.append(CGPoint(x:CGFloat(ix)/CGFloat(n),y:CGFloat(iz)/CGFloat(n)))
+        }}
+        for row in 0..<n {for col in 0..<n {
+            let a=Int32(row*(n+1)+col),b=a+1,c=a+Int32(n+1),d=c+1
+            idx += [a,c,b,b,c,d]
+        }}
+        let g=SCNGeometry(sources:[SCNGeometrySource(vertices:vs),SCNGeometrySource(normals:ns),SCNGeometrySource(textureCoordinates:uv)],elements:[SCNGeometryElement(indices:idx,primitiveType:.triangles)])
+        material.lightingModel = .lambert
+        material.diffuse.contents=preview as Any? ?? rgb(0.32,0.43,0.22)
+        material.diffuse.wrapS = .clamp;material.diffuse.wrapT = .clamp
+        material.diffuse.mipFilter = .linear;material.diffuse.maxAnisotropy=4
+        g.materials=[material];node.geometry=g;node.position=SCNVector3(Float(x*64-384),0,Float(z*64-384))
+        node.castsShadow=false
+    }
+    func downgrade() {
+        material.diffuse.contents=preview as Any? ?? rgb(0.32,0.43,0.22)
+        material.normal.contents=nil;material.specular.contents=nil
+        material.lightingModel = .lambert;level=0
+    }
+}
+final class StreamedWorld {
+    private var tiles=[WorldTile]();private var busy=false
+    private var nextUpdate:Float=0
+    private var center=P.zero
+    private let io=DispatchQueue(label:"vn.langviet.world-textures",qos:.userInitiated)
+    func attach(_ root:SCNNode,near p:P) {
+        guard let base=Bundle.main.resourceURL?.appendingPathComponent("Art/World") else{return}
+        center=p
+        for z in 0..<12 {for x in 0..<12 {
+            let t=autoreleasepool{WorldTile(x:x,z:z,base:base)}
+            tiles.append(t);root.addChildNode(t.node)
+        }}
+        // Load the spawn tile before presenting the first frame.
+        if let t=tiles.min(by:{($0.center-p).length<($1.center-p).length}) {
+            if let img=RealArt.decodeImage(t.folder.appendingPathComponent("color.jpg"),maxSize:RealArt.enhanced ? 2048:1024) {t.material.diffuse.contents=img;t.level=1}
+        }
+    }
+    func update(_ p:P,dt:Float) {
+        center=p
+        nextUpdate-=dt;guard nextUpdate<=0 else{return};nextUpdate=0.23
+        let sorted=tiles.sorted{($0.center-p).length<($1.center-p).length}
+        let near=Array(sorted.prefix(RealArt.enhanced ? 5:5))
+        for t in tiles where t.level>0 {
+            if !near.contains(where:{$0 === t}) || (t.level==2 && t !== near.first) {t.downgrade()}
+        }
+        guard !busy,let t=near.first(where:{$0.level==0 || ($0.level==1 && RealArt.enhanced && $0 === near.first)}) else{return}
+        let level=RealArt.enhanced && t === near.first ? 2:1
+        let hi=RealArt.enhanced;let folder=t.folder;busy=true
+        io.async{[weak self,weak t] in
+            let data=autoreleasepool{() -> (UIImage?,UIImage?,UIImage?) in
+                let color=RealArt.decodeImage(folder.appendingPathComponent("color.jpg"),maxSize:level==2 ? 4096:(hi ? 2048:1024))
+                let normal=RealArt.decodeImage(folder.appendingPathComponent("normal.jpg"),maxSize:level==2 ? 2048:(hi ? 1024:512))
+                let spec=RealArt.decodeImage(folder.appendingPathComponent("spec.jpg"),maxSize:512)
+                return (color,normal,spec)
+            }
+            DispatchQueue.main.async{[weak self,weak t] in
+                guard let self=self else{return};self.busy=false
+                guard let t=t,let color=data.0 else{return}
+                let near=self.tiles.sorted{($0.center-self.center).length<($1.center-self.center).length}.prefix(5)
+                guard near.contains(where:{$0 === t}),level != 2 || t === near.first else{return}
+                t.material.diffuse.contents=color;t.material.normal.contents=data.1
+                t.material.specular.contents=data.2;t.material.shininess=0.12
+                t.material.lightingModel = .blinn
+                t.material.normal.wrapS = .clamp;t.material.normal.wrapT = .clamp
+                t.material.normal.mipFilter = .linear;t.level=level
+            }
+        }
+    }
+    var detailedCount:Int {tiles.filter{$0.level>0}.count}
+    var count:Int {tiles.count}
 }

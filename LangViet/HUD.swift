@@ -56,10 +56,13 @@ final class BattleHUD: UIView {
         // Minimap contains only terrain, player heading and the safe zone.
         panel(radarRect,UIColor(red:0.09,green:0.15,blue:0.10,alpha:0.88),UIColor.white.withAlphaComponent(0.45),radius:9)
         ctx.saveGState(); UIBezierPath(roundedRect:radarRect.insetBy(dx:3,dy:3),cornerRadius:6).addClip()
-        let scale=radarRect.width/320; func map(_ p:P)->CGPoint { CGPoint(x:radarRect.midX+CGFloat(p.x)*scale,y:radarRect.midY+CGFloat(p.z)*scale) }
-        UIColor(white:0.7,alpha:0.35).setFill(); let road1=map(P(x:-160,z:4)); UIRectFill(CGRect(x:road1.x,y:road1.y,width:radarRect.width,height:6*scale)); let road2=map(P(x:-6,z:-160)); UIRectFill(CGRect(x:road2.x,y:road2.y,width:6*scale,height:radarRect.height))
-        UIColor(red:0.26,green:0.53,blue:0.56,alpha:0.8).setFill(); let rv=map(P(x:58,z:-160)); UIRectFill(CGRect(x:rv.x,y:rv.y,width:13*scale,height:radarRect.height))
-        for o in g.obstacles where o.half.x>1 && o.half.z>1 && o.height>1 { let p=map(o.center); UIColor(white:0.75,alpha:0.55).setFill(); UIRectFill(CGRect(x:p.x-CGFloat(o.half.x)*scale,y:p.y-CGFloat(o.half.z)*scale,width:CGFloat(o.half.x*2)*scale,height:CGFloat(o.half.z*2)*scale)) }
+        let scale=radarRect.width/768; func map(_ p:P)->CGPoint { CGPoint(x:radarRect.midX+CGFloat(p.x)*scale,y:radarRect.midY+CGFloat(p.z)*scale) }
+        if let image=RealArt.mapPreview {image.draw(in:radarRect,blendMode:.normal,alpha:1)}
+        else {
+            UIColor(white:0.7,alpha:0.35).setFill(); let road1=map(P(x:-384,z:4)); UIRectFill(CGRect(x:road1.x,y:road1.y,width:radarRect.width,height:6*scale))
+        }
+        UIColor(red:0.26,green:0.53,blue:0.56,alpha:0.8).setFill(); let rv=map(P(x:58,z:-384)); UIRectFill(CGRect(x:rv.x,y:rv.y,width:13*scale,height:radarRect.height))
+        for o in g.rooms where o.half.x>1 && o.half.z>1 && o.height>1 { let p=map(o.center); UIColor(white:0.75,alpha:0.55).setFill(); UIRectFill(CGRect(x:p.x-CGFloat(o.half.x)*scale,y:p.y-CGFloat(o.half.z)*scale,width:CGFloat(o.half.x*2)*scale,height:CGFloat(o.half.z*2)*scale)) }
         let z=map(g.zoneCenter),zr=CGFloat(g.zoneRadius)*scale; let circle=UIBezierPath(ovalIn:CGRect(x:z.x-zr,y:z.y-zr,width:2*zr,height:2*zr)); blue.setStroke(); circle.lineWidth=1.6; circle.stroke()
         let p=map(g.player.p); let a=CGFloat(g.yaw); let triangle=UIBezierPath(); triangle.move(to:CGPoint(x:p.x+sin(a)*7,y:p.y-cos(a)*7)); triangle.addLine(to:CGPoint(x:p.x+sin(a+2.45)*5,y:p.y-cos(a+2.45)*5)); triangle.addLine(to:CGPoint(x:p.x+sin(a-2.45)*5,y:p.y-cos(a-2.45)*5)); triangle.close(); gold.setFill(); triangle.fill(); ctx.restoreGState()
         let joyR:CGFloat=min(52,bounds.height*0.138); let joy=CGRect(x:joyCenter.x-joyR,y:joyCenter.y-joyR,width:joyR*2,height:joyR*2); panel(joy,UIColor.black.withAlphaComponent(0.28),UIColor.white.withAlphaComponent(0.33),radius:joyR); dot(joyPosition,joyR*0.36,UIColor.white.withAlphaComponent(0.42))

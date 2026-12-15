@@ -16,7 +16,7 @@ struct P {
 func clamp(_ v: Float,_ lo: Float,_ hi: Float) -> Float { min(hi,max(lo,v)) }
 func lerp(_ a: Float,_ b: Float,_ t: Float) -> Float { a+(b-a)*t }
 func random(_ a: Float,_ b: Float) -> Float { Float.random(in:a...b) }
-func vec(_ p: P,_ y: Float = 0) -> SCNVector3 { SCNVector3(p.x,y,p.z) }
+func vec(_ p: P,_ y: Float = 0) -> SCNVector3 { SCNVector3(p.x,WorldHeight.at(p)+y,p.z) }
 func rgb(_ r: CGFloat,_ g: CGFloat,_ b: CGFloat) -> UIColor { UIColor(red:r,green:g,blue:b,alpha:1) }
 private var materialCache=[UIColor:SCNMaterial]()
 func solid(_ color: UIColor, emission: UIColor? = nil) -> SCNMaterial {
@@ -220,7 +220,10 @@ final class Battle {
     let scene=SCNScene(); let camera=SCNNode(); let world=SCNNode()
     let player=Fighter(p:P(x:0,z:34),player:true,variant:0)
     var bots=[Fighter](); var obstacles=[Obstacle](); var rooms=[Obstacle](); var loot=[Loot]()
-    let worldHalf:Float=160
+    let worldHalf:Float=384
+    let streamedWorld=StreamedWorld()
+    var scenery=[SCNNode]()
+    private var sceneryTimer:Float=0
     var recoil:Float=0
     private var hdRefresh:Float=0.5
     let guns=Arsenal.guns
@@ -246,7 +249,7 @@ final class Battle {
         if (2...7).contains(l.kind),ownedWeapons.count>=2,!ownedWeapons.contains(l.kind-2) {return "ĐỔI: "+Arsenal.label(l.kind)}
         return "NHẶT: "+Arsenal.label(l.kind)+(Arsenal.ammoIndex(l.kind) != nil ? " ×\(l.amount)":"")
     }
-    var kills=0; var elapsed:Float=0; var zoneRadius:Float=150; var zoneCenter=P.zero; var zoneStage=0; var zoneTime:Float=75
+    var kills=0; var elapsed:Float=0; var zoneRadius:Float=350; var zoneCenter=P.zero; var zoneStage=0; var zoneTime:Float=100
     var stamina:Float=100; var yaw:Float=0; var pitch:Float=0.04; var cameraReady=false; var fireTimer:Float=0; var reloadTimer:Float=0; var hitFlash:Float=0; var hurtFlash:Float=0
     var notice="Tìm súng và đạn trong làng!"; var noticeTimer:Float=7; var result:String?; var outside=false
     private let ring=SCNNode(); private let zoneRim=SCNNode(); private var lastRadius:Float = -1
@@ -256,14 +259,16 @@ final class Battle {
     init() {
         scene.rootNode.addChildNode(world)
         scene.background.contents=rgb(0.65,0.77,0.80)
-        scene.fogColor=rgb(0.65,0.77,0.80); scene.fogStartDistance=115; scene.fogEndDistance=320
+        scene.fogColor=rgb(0.65,0.77,0.80); scene.fogStartDistance=145; scene.fogEndDistance=520
         RealArt.sky(scene)
         let amb=SCNNode(); amb.light=SCNLight(); amb.light?.type = .ambient; amb.light?.intensity=370; amb.light?.color=rgb(0.77,0.83,0.94); scene.rootNode.addChildNode(amb)
         let sun=SCNNode(); sun.light=SCNLight(); sun.light?.type = .directional; sun.light?.color=rgb(1,0.94,0.83); sun.light?.intensity=950; sun.light?.castsShadow=RealArt.enhanced; sun.light?.shadowMapSize=CGSize(width:1024,height:1024); sun.light?.shadowRadius=3; sun.light?.shadowSampleCount=4; sun.eulerAngles=SCNVector3(-0.9,-0.6,0); scene.rootNode.addChildNode(sun)
-        camera.camera=SCNCamera(); camera.camera?.fieldOfView=64; camera.camera?.zNear=0.15; camera.camera?.zFar=390; camera.camera?.wantsHDR=false; camera.camera?.wantsExposureAdaptation=false; scene.rootNode.addChildNode(camera)
-        makeMap(); world.addChildNode(player.node)
-        for i in 0..<23 { let p=spawn(minDistance:13); let bot=Fighter(p:p,player:false,variant:i+1); bot.yaw=random(-.pi,.pi); bot.wander=P(x:random(-1,1),z:random(-1,1)).normalized; bot.cooldown=random(0.1,1.5); world.addChildNode(bot.node); bots.append(bot) }
-        for i in 0..<42 {
+        camera.camera=SCNCamera(); camera.camera?.fieldOfView=64; camera.camera?.zNear=0.15; camera.camera?.zFar=650; camera.camera?.wantsHDR=false; camera.camera?.wantsExposureAdaptation=false; scene.rootNode.addChildNode(camera)
+        streamedWorld.attach(world,near:player.p)
+        makeMap();world.addChildNode(player.node)
+        updateScenery(dt:1)
+        for i in 0..<31 { let p=spawn(minDistance:13); let bot=Fighter(p:p,player:false,variant:i+1); bot.yaw=random(-.pi,.pi); bot.wander=P(x:random(-1,1),z:random(-1,1)).normalized; bot.cooldown=random(0.1,1.5); world.addChildNode(bot.node); bots.append(bot) }
+        for i in 0..<90 {
             let p=spawn(minDistance:5);let w=i%guns.count
             addLoot(p,kind:2+w);addLoot(p+P(x:0.75,z:0.20),kind:Arsenal.ammoKind(guns[w].ammo))
             if i%3==0 {addLoot(p+P(x:-0.8,z:0.3),kind:[1,8,9,10][i%4])}
@@ -290,14 +295,19 @@ final class Battle {
         // At most one new scene import per refresh; never initialize 23 at launch.
         if let b=selected.first(where:{!$0.hasHDVisual}) {b.setHDVisual(true)}
     }
+    func updateScenery(dt:Float) {
+        sceneryTimer-=dt;guard sceneryTimer<=0 else{return};sceneryTimer=0.45
+        for n in scenery {let p=P(x:n.position.x,z:n.position.z);n.isHidden=(p-player.p).length>(RealArt.enhanced ? 165:105)}
+        for l in loot {l.node.isHidden=(l.p-player.p).length>80}
+    }
     func obstacle(_ p:P,_ w:Float,_ l:Float,_ h:Float) { obstacles.append(Obstacle(center:p,half:P(x:w/2,z:l/2),height:h)) }
-    func blocked(_ p:P,_ r:Float=0.43) -> Bool { abs(p.x)>157 || abs(p.z)>157 || obstacles.contains{$0.contains(p,r)} }
+    func blocked(_ p:P,_ r:Float=0.43) -> Bool { abs(p.x)>379 || abs(p.z)>379 || obstacles.contains{$0.contains(p,r)} }
     func spawn(minDistance:Float) -> P {
-        for _ in 0..<300 { let p=P(x:random(-146,146),z:random(-146,146)); if !blocked(p,1) && (p-player.p).length>minDistance && (p-zoneCenter).length<147 && !bots.contains(where:{($0.p-p).length<3}) { return p } }; return P(x:0,z:0)
+        for _ in 0..<300 { let p=P(x:random(-335,335),z:random(-335,335)); if !blocked(p,1) && (p-player.p).length>minDistance && (p-zoneCenter).length<345 && !bots.contains(where:{($0.p-p).length<3}) { return p } }; return P(x:0,z:0)
     }
     func move(_ a:Fighter,_ delta:P) {
-        var p=a.p; let px=P(x:p.x+delta.x,z:p.z); if !blocked(px) { p=px }
-        let pz=P(x:p.x,z:p.z+delta.z); if !blocked(pz) { p=pz }; a.p=p
+        var p=a.p; let px=P(x:p.x+delta.x,z:p.z); if !blocked(px) && abs(WorldHeight.at(px)-WorldHeight.at(p))<0.6 { p=px }
+        let pz=P(x:p.x,z:p.z+delta.z); if !blocked(pz) && abs(WorldHeight.at(pz)-WorldHeight.at(p))<0.6 { p=pz }; a.p=p
     }
     func look(dx:CGFloat,dy:CGFloat) { guard result==nil else{return}; yaw+=Float(dx)*0.007; pitch=clamp(pitch-Float(dy)*0.003,-0.28,0.46) }
     func show(_ s:String) { notice=s; noticeTimer=2.4 }
@@ -390,11 +400,11 @@ final class Battle {
         let shotYaw=viewDir.yaw+random(-spread,spread)
         let dir=P(x:sin(shotYaw),z:-cos(shotYaw))
         let origin=player.p+forward*0.45
-        let verticalSlope=(1.42+pitch*5-camera.position.y)/max(1,(viewTarget-cameraP).length)
+        let verticalSlope=(WorldHeight.at(viewTarget)+1.42+pitch*5-camera.position.y)/max(1,(viewTarget-cameraP).length)
         var maxD=gun.range; var target:Fighter?
         for b in bots where b.alive {
             let q=b.p-cameraP; let along=q.dot(dir); let shotY=camera.position.y+along*verticalSlope
-            if along>0 && along<maxD && shotY>0.12 && shotY<1.86 && (q-dir*along).length < (aim ? 0.55 : 0.65) {
+            if along>0 && along<maxD && shotY>WorldHeight.at(b.p)+0.12 && shotY<WorldHeight.at(b.p)+1.86 && (q-dir*along).length < (aim ? 0.55 : 0.65) {
                 let muzzleVector=b.p-origin; let d=muzzleVector.length
                 if visibleDistance(origin,muzzleVector.normalized,d)>=d-0.25 { target=b; maxD=along }
             }
@@ -406,12 +416,12 @@ final class Battle {
     private func updateCamera(dt:Float,aim:Bool) {
         let f=P(x:sin(yaw),z:-cos(yaw)); let right=P(x:cos(yaw),z:sin(yaw))
         let inside=rooms.contains{$0.contains(player.p,0)}
-        let dist:Float=inside ? (aim ? 1.25 : 2.20) : (aim ? 1.75 : 3.45)
+        let dist:Float=inside ? (aim ? 1.25 : 2.20) : (aim ? 1.60 : 2.85)
         let offset=f * -dist+right*(aim ? 0.80 : 0.66); var cameraPos=player.p+offset
         // Pull the camera forward when a wall lies behind the player.
         let d=visibleDistance(player.p,offset.normalized,offset.length)
         if d<offset.length { cameraPos=player.p+offset.normalized*max(0.4,d-0.22) }
-        let goal=vec(cameraPos,inside ? 1.65+pitch : (aim ? 1.82+pitch : 2.25+pitch*2))
+        let goal=vec(cameraPos,inside ? 1.65+pitch : (aim ? 1.72+pitch : 2.08+pitch*2))
         let t:Float=cameraReady ? min(1,dt*18) : 1; cameraReady=true
         let old=camera.position; camera.position=SCNVector3(lerp(old.x,goal.x,t),lerp(old.y,goal.y,t),lerp(old.z,goal.z,t))
         let target=player.p+f*14; camera.look(at:vec(target,1.42+(pitch+recoil)*5))
@@ -419,7 +429,7 @@ final class Battle {
     }
     // Deterministic, CI-only gameplay check. No inventory is granted in real matches.
     func testLootFlow()->Bool {
-        guard weapon==nil,ownedWeapons.isEmpty,meds==0,reserves.allSatisfy({$0==0}) else{return false}
+        guard streamedWorld.count==144,streamedWorld.detailedCount>0,weapon==nil,ownedWeapons.isEmpty,meds==0,reserves.allSatisfy({$0==0}) else{return false}
         let original=player.p
         fire(aim:false);guard weapon==nil else{return false}
         guard let w=loot.first(where:{$0.kind==6 && ($0.p-P(x:0,z:29)).length<0.1}),
@@ -440,8 +450,8 @@ final class Battle {
         let invisible=SCNMaterial(); invisible.transparency=0; invisible.writesToDepthBuffer=false; wall.materials=[mat,invisible,invisible]; zoneRim.geometry=wall; zoneRim.position=vec(zoneCenter,2)
     }
     func advanceZone(_ dt:Float) {
-        let radii:[Float]=[150,110,72,40,18,6]
-        let durations:[Float]=[75,65,50,42,35,28]
+        let radii:[Float]=[350,255,155,90,42,15,6]
+        let durations:[Float]=[100,80,65,55,45,35,28]
         zoneTime-=dt
         if zoneTime<=0 && zoneStage<radii.count-1 { zoneStage+=1; zoneTime=durations[zoneStage]; show("Vòng bo đang thu hẹp!") }
         if zoneStage>0 { let progress=clamp(1-zoneTime/durations[zoneStage],0,1); zoneRadius=lerp(radii[zoneStage-1],radii[zoneStage],progress) }
@@ -459,6 +469,8 @@ final class Battle {
         let speed:Float=(running ? 8.4 : aim ? 2.7 : 5.0)*min(1,input.length)
         move(player,movement.normalized*speed*dt); player.yaw=yaw; player.animate(dt:dt,speed:speed)
         updateCamera(dt:dt,aim:aim)
+        streamedWorld.update(player.p,dt:dt)
+        updateScenery(dt:dt)
         refreshBotVisuals(dt)
         if firing { fire(aim:aim) }
         advanceZone(dt)

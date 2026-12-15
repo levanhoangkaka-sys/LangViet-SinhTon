@@ -14,88 +14,78 @@ extension Battle {
         if collide { obstacle(P(x:x,z:z),w,d,h) }
     }
     func makeMap() {
-        ground(340,340,0,0,-0.035,"grass",tile:2.4)
-        ground(320,7,0,7,0.012,"road",tile:4)
-        ground(7,320,-3,0,0.018,"road",tile:4)
-        for z:Float in [-104,-48,65,119] { ground(235,4,-26,z,0.024,"earth",tile:3) }
-        for x:Float in [-104,-55,38,109] { ground(4,300,x,0,0.022,"earth",tile:3) }
-        ground(320,1.2,0,11.1,0.027,"earth")
-        ground(320,1.2,0,2.9,0.027,"earth")
-        for x in stride(from:-150,through:150,by:9) where abs(x+3)>7 {
-            place(block(3,0.006,0.09,rgb(0.74,0.72,0.60)),world,Float(x),0.035,7)
+        // A continuous 768m terrain mesh now provides all soil and road surfaces.
+        // Flat town pads are baked into the same heightfield.
+        let water=SCNPlane(width:13,height:768)
+        let wm=SCNMaterial();wm.lightingModel = .blinn;wm.diffuse.contents=rgb(0.17,0.35,0.32)
+        wm.specular.contents=rgb(0.42,0.50,0.46);wm.shininess=0.6
+        water.materials=[wm];let river=SCNNode(geometry:water);river.eulerAngles.x = -.pi/2
+        place(river,world,64,0.08,0)
+        let bridges:[Float]=[-260,-145,7,170,280]
+        var edge:Float = -384
+        for z in bridges {
+            let stop=z-4
+            if stop>edge {obstacle(P(x:64,z:(edge+stop)/2),13,stop-edge,0.2)}
+            ground(18,8,64,z,0.12,"plaster",tile:2)
+            for s:Float in [-3.8,3.8] {wall(18,0.85,0.22,64,0.53,z+s,"plaster")}
+            edge=z+4
         }
-        // Red River-style channel, banks and two crossings.
-        let water=SCNPlane(width:13,height:320)
-        let wm=SCNMaterial(); wm.lightingModel = .lambert
-        wm.diffuse.contents=rgb(0.16,0.32,0.29)
-        water.materials=[wm]; let river=SCNNode(geometry:water); river.eulerAngles.x = -.pi/2
-        place(river,world,64,0.045,0)
-        ground(2.4,320,56.4,0,0.052,"earth")
-        ground(2.4,320,71.6,0,0.052,"earth")
-        let riverSegments:[(Float,Float)]=[(-106,108),(-24,32),(49,70),(126,68)]
-        for (z,l) in riverSegments {
-            obstacle(P(x:64,z:z),13,l,0.2)
-        }
-        for z:Float in [-48,7,88] {
-            ground(18,7,64,z,0.12,"plaster",tile:2)
-            for edge:Float in [-3.3,3.3] {
-                wall(18,0.72,0.17,64,0.48,z+edge,"plaster")
-                for x:Float in [55.5,60,64,68,72.5] { wall(0.22,1.08,0.22,x,0.54,z+edge,"plaster",collide:false) }
-            }
-        }
-        // Houses follow roads, each with its own accessible ground floor.
-        let rows:[Float]=[-137,-119,-83,-62,-34,-15,29,49,87,105,139]
-        for (i,z) in rows.enumerated() {
-            for (j,x) in ([-39,-20,17,35,93,126] as [Float]).enumerated() {
-                if (i+j)%4==0 || (abs(z-7)<25 && abs(x)<40) {continue}
-                if x==35 && z == -34 { continue }
-                house(x:Float(x),z:z,large:(i+j)%3==0,variant:i*7+j)
-            }
-        }
-        house(x:-16,z:23,large:true,variant:4)
-        house(x:14,z:22,large:false,variant:5)
-        house(x:28,z:-15,large:true,variant:9)
-        communalHouse(x:-81,z:30)
-        market(x:25,z:-28)
-        sign(text:"LÀNG VIỆT • ĐỒNG BẰNG",x:-3,z:13,w:5.2)
-        sign(text:"CHỢ QUÊ",x:25,z:-23,w:3.5)
-        sign(text:"ĐÌNH LÀNG",x:-81,z:39,w:4.4)
-        sign(text:"CẦU SÔNG HỒNG",x:53,z:12,w:4.5)
-        for x:Float in [-145,-124,-81,-64,82,145] {
-            for z:Float in [-137,-87,-35,52,102,140] {
-                if !blocked(P(x:x,z:z),9) && abs(x-64)>12 {
-                    paddy(x:x,z:z)
+        obstacle(P(x:64,z:(edge+384)/2),13,384-edge,0.2)
+        let districts:[(Float,Float,String)]=[(0,0,"LÀNG TRUNG TÂM"),(-180,-145,"XÓM ĐÌNH"),(160,-170,"KHO HÀNG"),(160,170,"CHỢ SÔNG"),(-175,170,"LÀNG TRE")]
+        for (d,town) in districts.enumerated() {
+            let (cx,cz,name)=town
+            for (i,z) in ([-43,-22,22,43] as [Float]).enumerated() {
+                for (j,x) in ([-42,-20,19,40] as [Float]).enumerated() {
+                    if abs(x)+abs(z)>78 || (i+j+d)%7==0 {continue}
+                    let p=P(x:cx+x,z:cz+z)
+                    if (p-P(x:0,z:31)).length<12 || abs(p.x-64)<18 {continue}
+                    house(x:p.x,z:p.z,large:(i+j+d)%2==0,variant:d*31+i*5+j)
                 }
             }
-        }
-        for _ in 0..<55 {
-            let p=P(x:random(-151,151),z:random(-151,151))
-            if abs(p.x+3)<6 || abs(p.z-7)<6 || abs(p.x-64)<10 || blocked(p,2) || (p-player.p).length<9 {continue}
-            tree(x:p.x,z:p.z,bamboo:Int.random(in:0...4)==0)
-        }
-        for _ in 0..<75 {
-            let p=P(x:random(-151,151),z:random(-151,151))
-            if blocked(p,1.1) || abs(p.x+3)<5 || abs(p.z-7)<5 || abs(p.x-64)<8 {continue}
-            let width=random(0.6,2)
-            if Bool.random() {
-                wall(width,1.05,0.38,p.x,0.52,p.z,"brick")
-                wall(width+0.08,0.10,0.46,p.x,1.10,p.z,"plaster",collide:false)
-            } else {
-                wall(width,0.78,0.68,p.x,0.39,p.z,"wood")
+            sign(text:name,x:cx-6,z:cz+10,w:5.4)
+            if d==2 {warehouse(x:cx-22,z:cz+5)}
+            else if d==3 {market(x:cx+22,z:cz+3)}
+            else {communalHouse(x:cx+24,z:cz+4)}
+            for ox:Float in [-55,54] {for oz:Float in [-26,28] {if (d != 0 || ox != 54) && abs(cx+ox-64)>15 {paddy(x:cx+ox,z:cz+oz)}}}
+            for dz:Float in [-48,-30,-11,12,32,50] {
+                if let n=RealArt.prop("pole") {place(n,world,cx-7,0,cz+dz)}
             }
         }
-        decorateVillage()
-        grassPatch()
-        // Soft distant ridgelines with varied silhouettes.
-        for i in 0..<20 {
-            let a=Float(i)*2*Float.pi/20
-            let mountain=SCNSphere(radius:CGFloat(random(23,49))); mountain.segmentCount=16
-            mountain.materials=[solid(rgb(0.24,0.34,0.28))]
-            let n=SCNNode(geometry:mountain); n.scale=SCNVector3(1.4,random(0.55,1.15),0.8)
-            place(n,world,sin(a)*199,0,cos(a)*199)
+        // Spawn lane intentionally has an unobstructed route to the first loot.
+        if let gate=RealArt.prop("gate") {place(gate,world,-3,0,48);obstacle(P(x:-5.05,z:48),0.9,0.9,3);obstacle(P(x:-0.95,z:48),0.9,0.9,3)}
+        for _ in 0..<460 {
+            let p=P(x:random(-365,365),z:random(-365,365))
+            if abs(p.x-64)<12 || blocked(p,1.7) || (p-player.p).length<10 {continue}
+            let roads=[abs(p.x+175),abs(p.x+3),abs(p.x-160),abs(p.z+145),abs(p.z-7),abs(p.z-170)]
+            if (roads.min() ?? 0) < 5 {continue}
+            let kind=Int.random(in:0...5)
+            if let n=RealArt.prop(kind==0 ? "bamboo":kind==1 ? "banana":kind<4 ? "tree":"bush") {
+                let scale=random(0.8,1.35);n.scale=SCNVector3(scale,scale,scale);n.eulerAngles.y=random(0,6.28)
+                n.position=vec(p);world.addChildNode(n);scenery.append(n)
+                if kind<4 {obstacle(p,0.62,0.62,5)}
+            }
         }
-        // Keep each material's UV scale; avoid one giant flattened mesh.
-        // Static ground and architecture are culled by SceneKit.
+        for i in 0..<110 {
+            let p=P(x:random(-355,355),z:random(-355,355))
+            if blocked(p,1) || abs(p.x-64)<12 || (p-player.p).length<10 {continue}
+            let n=RealArt.box(CGFloat(random(0.75,1.5)),0.75,0.72,i%2==0 ? "wood":"brick")
+            n.position=vec(p,0.375);world.addChildNode(n);scenery.append(n);obstacle(p,1.0,0.72,0.75)
+        }
+        grassPatch()
+    }
+    func warehouse(x:Float,z:Float) {
+        ground(17,12,x,z,0.055,"plaster")
+        wall(17,4.5,0.24,x,2.25,z-6,"brick")
+        for side:Float in [-1,1] {
+            wall(0.24,4.5,12,x+side*8.5,2.25,z,"plaster")
+            wall(6.5,4.5,0.25,x+side*5.25,2.25,z+6,"brick")
+        }
+        wall(4,1,0.25,x,4,z+6,"plaster",collide:false)
+        wall(17.5,0.22,12.5,x,4.62,z,"roof",collide:false)
+        for dx:Float in [-5,4] {for dz:Float in [-3,0,3] {wall(1.6,1.5,1.6,x+dx,0.75,z+dz,"wood")}}
+        rooms.append(Obstacle(center:P(x:x,z:z),half:P(x:8.5,z:6),height:4.5))
+        lootHouse(P(x:x,z:z),variant:2)
+        lootHouse(P(x:x+2,z:z-3),variant:5)
     }
 
     func decorateVillage() {
@@ -156,8 +146,20 @@ extension Battle {
         }
         // Small over-door beam is above head height: no ground collision.
         wall(door,h-2.20,t,x,2.20+(h-2.20)/2,front,material,collide:false)
-        place(roof(w:w,l:l,h:1.42),world,x,h,z)
-        wall(0.15,0.15,l+0.85,x,h+1.43,z,"roof",collide:false)
+        if variant%5==0 {
+            wall(w+0.45,0.20,l+0.45,x,h+0.10,z,"plaster",collide:false)
+            for side:Float in [-1,1] {wall(w+0.3,0.35,0.17,x,h+0.35,z+side*l/2,"plaster",collide:false)}
+        } else {
+            place(roof(w:w,l:l,h:1.42),world,x,h,z)
+            // Close the gable ends; the original roofs showed open triangular gaps.
+            for side:Float in [-1,1] {
+                let a=w/2
+                let points=[SCNVector3(-a,0,0),SCNVector3(a,0,0),SCNVector3(0,1.42,0)]
+                let g=SCNGeometry(sources:[SCNGeometrySource(vertices:points),SCNGeometrySource(textureCoordinates:[CGPoint(x:0,y:0),CGPoint(x:3,y:0),CGPoint(x:1.5,y:1)])],elements:[SCNGeometryElement(indices:[Int32(0),1,2],primitiveType:.triangles)])
+                let m=RealArt.surface(material).copy() as! SCNMaterial;m.isDoubleSided=true;g.materials=[m]
+                place(SCNNode(geometry:g),world,x,h,z+side*l/2)
+            }
+        }
         ground(CGFloat(w+0.6),1.6,x,front+0.78,0.065,"plaster",tile:2)
         for side:Float in [-1,1] {
             wall(0.16,2.45,0.16,x+side*(w/2-0.25),1.23,front+1.22,"wood",collide:false)
@@ -172,6 +174,14 @@ extension Battle {
         rooms.append(Obstacle(center:P(x:x,z:z),half:P(x:w/2,z:l/2),height:h))
         if let jar=RealArt.prop("jar") {place(jar,world,x-w*0.40,0,front+1.0)}
         if variant%3==0,let fence=RealArt.prop("fence") {place(fence,world,x+w*0.55,0,front+2.5);obstacle(P(x:x+w*0.55,z:front+2.5),3.8,0.30,1.3)}
+        // Window shutters, plaster plinth, shelves and covered doorway.
+        for side:Float in [-1,1] {
+            let xx=x+side*(door/2+wing/2)
+            wall(wing+0.10,0.12,0.46,xx,0.98,front+0.06,"plaster",collide:false)
+            for off:Float in [-0.24,0.24] {wall(0.19,0.95,0.07,xx+off,1.62,front+0.18,"wood",collide:false)}
+            wall(0.38,1.10,0.30,x+side*(door/2+0.18),0.55,front,"plaster",collide:false)
+        }
+        wall(1.25,0.09,0.65,x-w*0.28,1.12,z-0.5,"wood",collide:false)
         lootHouse(P(x:x-0.65,z:z+0.4),variant:variant)
     }
     func communalHouse(x:Float,z:Float) {
@@ -234,18 +244,40 @@ extension Battle {
         obstacle(p,bamboo ? 0.75:0.52,bamboo ? 0.75:0.52,5)
     }
     func grassPatch() {
-        var verts=[SCNVector3](),idx=[Int32]()
-        for _ in 0..<8000 {
-            let p=P(x:random(-151,151),z:random(-151,151))
-            if blocked(p,0.2)||abs(p.x+3)<5||abs(p.z-7)<5||abs(p.x-64)<8 {continue}
-            let h=random(0.12,0.45),a=random(0,6.28),w:Float=0.035
-            let b=Int32(verts.count)
-            verts += [vec(P(x:p.x-w*cos(a),z:p.z-w*sin(a))),vec(P(x:p.x+w*cos(a),z:p.z+w*sin(a))),vec(P(x:p.x+sin(a)*0.07,z:p.z+cos(a)*0.07),h)]
-            idx += [b,b+1,b+2]
+        // Multiple batched clumps at ground level. Each patch is distance-culled.
+        // Concentrate vegetation along the five villages, not in buildings or roads.
+        let centers:[P]=[P(x:0,z:0),P(x:-180,z:-145),P(x:160,z:-170),P(x:160,z:170),P(x:-175,z:170)]
+        let mats=[rgb(0.29,0.43,0.13),rgb(0.40,0.50,0.17),rgb(0.21,0.36,0.12)].map{c -> SCNMaterial in
+            let m=SCNMaterial();m.lightingModel = .lambert;m.diffuse.contents=c;m.isDoubleSided=true;return m
         }
-        let m=SCNMaterial();m.lightingModel = .lambert;m.diffuse.contents=rgb(0.23,0.36,0.13);m.isDoubleSided=true
-        let g=SCNGeometry(sources:[SCNGeometrySource(vertices:verts)],elements:[SCNGeometryElement(indices:idx,primitiveType:.triangles)])
-        g.materials=[m];world.addChildNode(SCNNode(geometry:g))
+        for center in centers {
+            for dz in -2...2 {for dx in -2...2 {
+                let origin=center+P(x:Float(dx*26),z:Float(dz*26))
+                var verts=[SCNVector3]();var normals=[SCNVector3]();var idx=[[Int32]](repeating:[],count:3)
+                for k in 0..<430 {
+                    let p=origin+P(x:random(-13,13),z:random(-13,13))
+                    if abs(p.x-64)<10 || blocked(p,0.2) || rooms.contains(where:{$0.contains(p,0.5)}) {continue}
+                    let roads=[abs(p.x+175),abs(p.x+3),abs(p.x-160),abs(p.z+145),abs(p.z-7),abs(p.z-170)]
+                    if (roads.min() ?? 0)<4.8 {continue}
+                    let baseY=WorldHeight.at(p)
+                    for j in 0..<4 {
+                        let angle=random(0,6.283),h=random(0.18,0.57),w=random(0.022,0.052)
+                        let x=p.x-origin.x,z=p.z-origin.z
+                        let start=Int32(verts.count)
+                        verts += [SCNVector3(x-w*cos(angle),baseY,z-w*sin(angle)),
+                                  SCNVector3(x+w*cos(angle),baseY,z+w*sin(angle)),
+                                  SCNVector3(x+sin(angle)*h*0.32,baseY+h,z+cos(angle)*h*0.32)]
+                        normals += [SCNVector3(0,1,0),SCNVector3(0,1,0),SCNVector3(0,1,0)]
+                        idx[(k+j)%3] += [start,start+1,start+2]
+                    }
+                }
+                guard !verts.isEmpty else{continue}
+                let elements=idx.map{SCNGeometryElement(indices:$0,primitiveType:.triangles)}
+                let g=SCNGeometry(sources:[SCNGeometrySource(vertices:verts),SCNGeometrySource(normals:normals)],elements:elements)
+                g.materials=mats;let n=SCNNode(geometry:g);n.position=SCNVector3(origin.x,0,origin.z);n.castsShadow=false
+                world.addChildNode(n);scenery.append(n)
+            }}
+        }
     }
     func sign(text:String,x:Float,z:Float,w:Float) {
         for side:Float in [-1,1] { wall(0.09,2.0,0.09,x+side*w*0.35,1,z,"wood",collide:false) }

@@ -13,7 +13,7 @@ jobs:
   prepare-art:
     name: Prepare and verify HD assets (Linux)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,9 +22,11 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: |
-            LangViet/Art
+            LangViet/Art/*.jpg
+            LangViet/Art/*.glb
+            LangViet/Art/sky.hdr
             ~/.cache/ara3d
-          key: langviet-linux-art-v2-${{ hashFiles('scripts/prepare_real_art.py', 'licenses/GLTFKit2.txt') }}
+          key: langviet-source-art-v3-${{ hashFiles('scripts/prepare_real_art.py', 'licenses/GLTFKit2.txt') }}
       - name: Generate sound and icon
         run: python3 -u scripts/prepare_assets.py
       - name: Download textures and generate rigged characters
@@ -41,6 +43,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends blender python3-numpy python3-pil
           blender --background --factory-startup --python-exit-code 1 --python scripts/bake_environment.py -- "$PWD/LangViet/Art"
+      - name: Bake 144 playable high-resolution world tiles
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/mobile-venv/bin/python" -u scripts/bake_world.py LangViet/Art | tee world-bake.log
       - name: Check assets and archive inputs for Xcode
         run: |
           set -euo pipefail
@@ -76,28 +82,39 @@ jobs:
               data=(environment/name).read_bytes()
               assert len(data)==expected["bytes"],name
               assert hashlib.sha256(data).hexdigest()==expected["sha256"],name
-          print("All original, mobile and environment assets verified")
+          world=root/"World"
+          spec=json.loads((world/"manifest.json").read_text())
+          assert spec["tiles"]==12 and len(spec["files"])==578
+          for name, expected in spec["files"].items():
+              data=(world/name).read_bytes()
+              assert len(data)==expected["bytes"],name
+              assert hashlib.sha256(data).hexdigest()==expected["sha256"],name
+          print("Verified 144 terrain chunks:",sum(v["bytes"] for v in spec["files"].values()))
+          print("All original, mobile, environment and world assets verified")
           PY
-          tar -czf hd-art-inputs.tar.gz LangViet/Art LangViet/Assets.xcassets/AppIcon.appiconset/Icon.png LangViet/*.wav
+          tar -cf - LangViet/Art LangViet/Assets.xcassets/AppIcon.appiconset/Icon.png LangViet/*.wav | gzip -1 > hd-art-inputs.tar.gz
           du -h hd-art-inputs.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: hd-art-inputs
           path: hd-art-inputs.tar.gz
-          retention-days: 7
+          retention-days: 1
+          compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: hd-assets-log
-          path: asset-build.log
+          path: |
+            asset-build.log
+            world-bake.log
           if-no-files-found: ignore
           retention-days: 7
   build:
     name: Compile and package IPA (macOS)
     needs: prepare-art
     runs-on: macos-26-intel
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Verify macOS and Xcode runner
@@ -139,19 +156,28 @@ jobs:
           test -s Payload/LangViet.app/Art/Mobile/manifest.json
           test -s Payload/LangViet.app/Art/Environment/roof/idle0.bin
           test -s Payload/LangViet.app/Art/Environment/manifest.json
+          test -s Payload/LangViet.app/Art/World/height.f32
+          test -s Payload/LangViet.app/Art/World/11_11/color.jpg
+          test -s Payload/LangViet.app/Art/Mobile/hero/idle0.bin
           otool -L Payload/LangViet.app/LangViet | tee linked-frameworks.log
           if grep -F GLTFKit2 linked-frameworks.log; then echo 'Unexpected GLTF runtime dependency'; exit 1; fi
-          zip -qr LangViet-Survival-v0.3-unsigned.ipa Payload
-          unzip -tq LangViet-Survival-v0.3-unsigned.ipa
-          du -sh Payload/LangViet.app LangViet-Survival-v0.3-unsigned.ipa
+          zip -qr LangViet-WorldHD-v0.4-unsigned.ipa Payload
+          unzip -tq LangViet-WorldHD-v0.4-unsigned.ipa
+          bytes=$(stat -f%z LangViet-WorldHD-v0.4-unsigned.ipa)
+          echo "Actual compressed IPA bytes: $bytes"
+          test "$bytes" -ge 700000000 || { echo 'IPA is below requested 700 MB; do not release'; exit 1; }
+          du -sh Payload/LangViet.app LangViet-WorldHD-v0.4-unsigned.ipa
+      - name: Run first-frame and battle smoke test
+        run: |
+          bash scripts/smoke_ios.sh
+          grep -F '144 world chunks; loot flow passed; rendered and simulated 3 seconds' smoke/result.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: LangViet-Survival-v0.3-unsigned
-          path: LangViet-Survival-v0.3-unsigned.ipa
-          retention-days: 7
+          name: LangViet-WorldHD-v0.4-unsigned
+          path: LangViet-WorldHD-v0.4-unsigned.ipa
+          compression-level: 0
+          retention-days: 3
           if-no-files-found: error
-      - name: Run first-frame and battle smoke test if simulator available
-        run: bash scripts/smoke_ios.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

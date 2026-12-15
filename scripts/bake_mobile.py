@@ -26,7 +26,7 @@ def bake(path,out):
         materials[key].append(idx)
     allidx=np.concatenate([x for v in materials.values() for x in v]); used=np.unique(allidx); remap=np.full(len(pos),-1,dtype=np.int32);remap[used]=np.arange(len(used),dtype=np.int32)
     pos=pos[used];normal=normal[used];uv=uv[used];joints=joints[used];weights=weights[used];weights=weights/np.maximum(weights.sum(axis=1,keepdims=True),1e-10)
-    assert len(pos)<25000 and len(allidx)//3<30000
+    assert len(pos)<85000 and len(allidx)//3<140000
     out.mkdir(parents=True,exist_ok=True)
     def write(n,v): (out/n).write_bytes(np.ascontiguousarray(v).tobytes())
     write('uv.bin',uv.astype('<f4')); specs=[]
@@ -94,7 +94,7 @@ def bake(path,out):
     print(path.name, len(pos),'vertices',len(allidx)//3,'triangles',len(frames),'frames',sum(x.stat().st_size for x in out.iterdir()),'bytes')
 def main():
     art=Path(sys.argv[1]);out=art/'Mobile';out.mkdir(exist_ok=True)
-    for name in ('bot_a','bot_b'):bake(art/(name+'.glb'),out/name)
+    for name in ('bot_a','bot_b','hero'):bake(art/(name+'.glb'),out/name)
     files=sorted(x for x in out.rglob('*') if x.is_file() and x.name!='manifest.json');manifest={str(x.relative_to(out)):{'bytes':x.stat().st_size,'sha256':hashlib.sha256(x.read_bytes()).hexdigest()} for x in files}
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2));print('Mobile asset count',len(manifest))
 if __name__=='__main__':main()
