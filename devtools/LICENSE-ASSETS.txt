@@ -1,0 +1,1 @@
+Original procedural environment geometry and material parameters for Làng Việt. Licensed CC0 1.0 Universal: https://creativecommons.org/publicdomain/zero/1.0/ . Third-party tools keep their own licenses.

@@ -1,0 +1,84 @@
+name: Game art toolchain (Linux)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'devtools/**'
+      - '.github/workflows/game-art-tools.yml'
+permissions:
+  contents: read
+concurrency:
+  group: langviet-art-tools
+  cancel-in-progress: false
+jobs:
+  asset-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Blender and GLB utilities
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends blender
+          npm install --prefix "$RUNNER_TEMP/langviet-tools" --no-audit --no-fund @gltf-transform/cli@4.5.1 gltf-validator@2.0.0-dev.3.10
+          echo "$RUNNER_TEMP/langviet-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Generate original village asset kit
+        run: |
+          set -euo pipefail
+          mkdir -p art-build/raw art-build/final art-build/reports
+          blender --version > art-build/reports/blender-version.txt
+          gltf-transform --version > art-build/reports/gltf-transform-version.txt
+          blender --background --factory-startup --python-exit-code 1 --python devtools/village_kit.py -- "$PWD/art-build/raw"
+      - name: Optimize and validate every asset
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          models=(art-build/raw/*.glb)
+          test "${#models[@]}" -ge 3
+          for input in "${models[@]}"; do
+            name="$(basename "$input" .glb)"
+            gltf-transform dedup "$input" "art-build/raw/$name-dedup.tmp.glb"
+            gltf-transform prune "art-build/raw/$name-dedup.tmp.glb" "art-build/final/$name.glb"
+            gltf-transform inspect "art-build/final/$name.glb" > "art-build/reports/$name-inspect.txt"
+            gltf-transform validate "art-build/final/$name.glb" > "art-build/reports/$name-validator.txt"
+          done
+          python3 devtools/asset_manifest.py art-build/final art-build/reports
+      - name: Save model kit and QA reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: langviet-village-art-kit
+          path: |
+            art-build/final/
+            art-build/reports/
+            devtools/LICENSE-ASSETS.txt
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install Godot for an isolated engine import test
+        run: |
+          set -euo pipefail
+          version=4.7.2-stable
+          filename="Godot_v${version}_linux.x86_64.zip"
+          url="https://github.com/godotengine/godot-builds/releases/download/$version"
+          mkdir -p "$RUNNER_TEMP/langviet-godot"
+          cd "$RUNNER_TEMP/langviet-godot"
+          curl --fail --location --retry 3 --max-time 180 -O "$url/$filename"
+          curl --fail --location --retry 3 --max-time 60 -O "$url/SHA512-SUMS.txt"
+          grep -F "$filename" SHA512-SUMS.txt > selected.sha512
+          sha512sum -c selected.sha512
+          unzip -q "$filename"
+          chmod +x "Godot_v${version}_linux.x86_64"
+          ln -s "Godot_v${version}_linux.x86_64" godot
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Import models in Godot and test scene loading
+        run: |
+          set -euo pipefail
+          cp -R devtools/godot-probe art-build/godot-probe
+          cp art-build/final/*.glb art-build/godot-probe/
+          godot --version
+          godot --headless --path art-build/godot-probe --editor --import
+          godot --headless --path art-build/godot-probe --script res://smoke.gd
