@@ -26,9 +26,8 @@ extension Battle {
         }
         // Red River-style channel, banks and two crossings.
         let water=SCNPlane(width:13,height:320)
-        let wm=SCNMaterial(); wm.lightingModel = .physicallyBased
+        let wm=SCNMaterial(); wm.lightingModel = .lambert
         wm.diffuse.contents=rgb(0.16,0.32,0.29)
-        wm.roughness.contents=NSNumber(value:0.19); wm.metalness.contents=NSNumber(value:0.25)
         water.materials=[wm]; let river=SCNNode(geometry:water); river.eulerAngles.x = -.pi/2
         place(river,world,64,0.045,0)
         ground(2.4,320,56.4,0,0.052,"earth")
@@ -69,7 +68,7 @@ extension Battle {
                 }
             }
         }
-        for _ in 0..<82 {
+        for _ in 0..<55 {
             let p=P(x:random(-151,151),z:random(-151,151))
             if abs(p.x+3)<6 || abs(p.z-7)<6 || abs(p.x-64)<10 || blocked(p,2) || (p-player.p).length<9 {continue}
             tree(x:p.x,z:p.z,bamboo:Int.random(in:0...4)==0)
@@ -89,7 +88,7 @@ extension Battle {
         // Soft distant ridgelines with varied silhouettes.
         for i in 0..<20 {
             let a=Float(i)*2*Float.pi/20
-            let mountain=SCNSphere(radius:CGFloat(random(23,49))); mountain.segmentCount=28
+            let mountain=SCNSphere(radius:CGFloat(random(23,49))); mountain.segmentCount=16
             mountain.materials=[solid(rgb(0.24,0.34,0.28))]
             let n=SCNNode(geometry:mountain); n.scale=SCNVector3(1.4,random(0.55,1.15),0.8)
             place(n,world,sin(a)*199,0,cos(a)*199)
@@ -198,10 +197,10 @@ extension Battle {
             stem.materials=[RealArt.surface("wood",u:1,v:3)]
             place(SCNNode(geometry:stem),world,x+dx,h/2,z+dz)
             // Layered foliage; nonuniform leaves rather than single geometric cones.
-            for j in 0..<(bamboo ? 3:11) {
+            for j in 0..<(bamboo ? 2:6) {
                 let angle=Float(j)*2.399
                 let leaf=SCNSphere(radius:CGFloat(bamboo ? random(0.45,0.8):random(0.85,1.65)))
-                leaf.segmentCount=16
+                leaf.segmentCount=10
                 let c=j%3==0 ? rgb(0.24,0.40,0.15):rgb(0.18,0.33,0.13)
                 leaf.materials=[solid(c)]
                 let n=SCNNode(geometry:leaf)
@@ -214,7 +213,7 @@ extension Battle {
     }
     func grassPatch() {
         var verts=[SCNVector3](),idx=[Int32]()
-        for _ in 0..<9500 {
+        for _ in 0..<4000 {
             let p=P(x:random(-151,151),z:random(-151,151))
             if blocked(p,0.2)||abs(p.x+3)<5||abs(p.z-7)<5||abs(p.x-64)<8 {continue}
             let h=random(0.12,0.45),a=random(0,6.28),w:Float=0.035
@@ -229,7 +228,8 @@ extension Battle {
     func sign(text:String,x:Float,z:Float,w:Float) {
         for side:Float in [-1,1] { wall(0.09,2.0,0.09,x+side*w*0.35,1,z,"wood",collide:false) }
         let size=CGSize(width:1024,height:180)
-        let image=UIGraphicsImageRenderer(size:size).image{ctx in
+        let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=true
+        let image=UIGraphicsImageRenderer(size:size,format:format).image{ctx in
             rgb(0.09,0.26,0.36).setFill();ctx.fill(CGRect(origin:.zero,size:size))
             UIColor.white.setStroke();let edge=UIBezierPath(roundedRect:CGRect(x:10,y:10,width:1004,height:160),cornerRadius:4);edge.lineWidth=5;edge.stroke()
             let a=NSAttributedString(string:text,attributes:[.font:UIFont.boldSystemFont(ofSize:65),.foregroundColor:UIColor.white])

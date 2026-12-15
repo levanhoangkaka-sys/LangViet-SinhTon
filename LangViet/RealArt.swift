@@ -1,186 +1,192 @@
 import UIKit
 import SceneKit
-import GLTFKit2
 import ImageIO
 
-// All assets are downloaded or generated at build time. Gameplay is offline.
+// Read only pre-baked, validated geometry. No GLTF runtime parser, skinner,
+// morph targets, environment-map preprocessing or PBR shaders on this path.
+private struct MobileMaterialSpec:Decodable {
+    let indices:String
+    let count:Int
+    let texture:String?
+    let color:[CGFloat]
+}
+private struct MobileClipSpec:Decodable {
+    let duration:Float
+    let frames:[String]
+}
+private struct MobileMeshSpec:Decodable {
+    let version:Int
+    let vertexCount:Int
+    let triangles:Int
+    let materials:[MobileMaterialSpec]
+    let clips:[String:MobileClipSpec]
+}
+private final class MobileMesh {
+    let spec:MobileMeshSpec
+    private let folder:URL
+    private let uv:SCNGeometrySource
+    private let elements:[SCNGeometryElement]
+    private let materials:[SCNMaterial]
+    private var frames=[String:SCNGeometry]()
+    init?(folder:URL) {
+        guard let metadata=try? Data(contentsOf:folder.appendingPathComponent("mesh.json")),
+              let spec=try? JSONDecoder().decode(MobileMeshSpec.self,from:metadata),
+              spec.version==1, spec.vertexCount>0, spec.vertexCount<=25000,
+              spec.triangles>0,spec.triangles<=30000,
+              let bytes=try? Data(contentsOf:folder.appendingPathComponent("uv.bin")),
+              bytes.count==spec.vertexCount*8,
+              !spec.materials.isEmpty,spec.materials.count<=24 else{return nil}
+        var es=[SCNGeometryElement](),ms=[SCNMaterial]()
+        for m in spec.materials {
+            guard m.count>0,m.count%3==0,m.count<=90000,m.color.count==4,
+                  let indices=try? Data(contentsOf:folder.appendingPathComponent(m.indices)),
+                  indices.count==m.count*4 else{return nil}
+            let valid=indices.withUnsafeBytes{raw -> Bool in
+                for i in 0..<m.count {
+                    if Int(UInt32(littleEndian:raw.loadUnaligned(fromByteOffset:i*4,as:UInt32.self)))>=spec.vertexCount {return false}
+                }
+                return true
+            }
+            guard valid else{return nil}
+            es.append(SCNGeometryElement(data:indices,primitiveType:.triangles,primitiveCount:m.count/3,bytesPerIndex:4))
+            let mat=SCNMaterial()
+            mat.lightingModel = .lambert
+            mat.diffuse.contents=UIColor(red:m.color[0],green:m.color[1],blue:m.color[2],alpha:1)
+            if let texture=m.texture,
+               let img=RealArt.decodeImage(folder.appendingPathComponent(texture),maxSize:512) {
+                mat.diffuse.contents=img
+            }
+            mat.diffuse.wrapS = .repeat; mat.diffuse.wrapT = .repeat
+            mat.diffuse.minificationFilter = .linear
+            mat.diffuse.magnificationFilter = .linear
+            mat.diffuse.mipFilter = .linear
+            mat.isDoubleSided=true
+            ms.append(mat)
+        }
+        guard es.reduce(0,{$0+$1.primitiveCount})==spec.triangles else{return nil}
+        self.spec=spec;self.folder=folder
+        elements=es;materials=ms
+        uv=SCNGeometrySource(data:bytes,semantic:.texcoord,vectorCount:spec.vertexCount,
+            usesFloatComponents:true,componentsPerVector:2,bytesPerComponent:4,dataOffset:0,dataStride:8)
+        guard geometry(clip:"idle",index:0) != nil else{return nil}
+    }
+    func geometry(clip:String,index:Int)->SCNGeometry? {
+        guard let c=spec.clips[clip],c.frames.indices.contains(index) else{return nil}
+        let file=c.frames[index]
+        if let g=frames[file] {return g}
+        guard let data=try? Data(contentsOf:folder.appendingPathComponent(file)),
+              data.count==spec.vertexCount*24 else{return nil}
+        let positions=SCNGeometrySource(data:data,semantic:.vertex,vectorCount:spec.vertexCount,
+            usesFloatComponents:true,componentsPerVector:3,bytesPerComponent:4,dataOffset:0,dataStride:24)
+        let normals=SCNGeometrySource(data:data,semantic:.normal,vectorCount:spec.vertexCount,
+            usesFloatComponents:true,componentsPerVector:3,bytesPerComponent:4,dataOffset:12,dataStride:24)
+        let g=SCNGeometry(sources:[positions,normals,uv],elements:elements)
+        g.materials=materials
+        frames[file]=g
+        return g
+    }
+}
 enum RealArt {
-    private static var assets=[String:GLTFAsset]()
+    private static var models=[String:MobileMesh]()
     private static var images=[String:UIImage]()
     private static var materials=[String:SCNMaterial]()
+    private static var boxes=[String:SCNBox]()
     private static var actorPool=[String:[RealActor]]()
     private static var actorCounts=[String:Int]()
     static let maxActorsPerBotModel=2
-    static let models=["hero","bot_a","bot_b"]
     static func file(_ name:String,_ ext:String)->URL? {
         Bundle.main.url(forResource:name,withExtension:ext,subdirectory:"Art")
     }
-    // Load data serially and avoid building 3 full temporary SceneKit scenes.
     static func prepare(_ completion:@escaping (String?)->Void) {
-        func next(_ index:Int) {
-            if index>=models.count { completion(nil); return }
-            let name=models[index]
-            if assets[name] != nil { next(index+1); return }
-            guard let url=file(name,"glb") else { completion("Thiếu mô hình "+name); return }
-            var finished=false
-            GLTFAsset.load(with:url,options:[:]) { _,status,asset,error,_ in
-                guard status == .complete || status == .error else { return }
-                DispatchQueue.main.async {
-                    guard !finished else {return}
-                    finished=true
-                    guard status == .complete,let a=asset,a.defaultScene != nil,!a.animations.isEmpty else {
-                        completion(error?.localizedDescription ?? ("Không đọc được mô hình "+name)); return
-                    }
-                    assets[name]=a
-                    next(index+1)
-                }
+        guard let resource=Bundle.main.resourceURL else{completion("Không tìm thấy thư mục tài nguyên");return}
+        let base=resource.appendingPathComponent("Art/Mobile")
+        for name in ["bot_a","bot_b"] where models[name]==nil {
+            guard let model=autoreleasepool(invoking:{MobileMesh(folder:base.appendingPathComponent(name))}) else {
+                completion("Không đọc được mô hình mobile "+name);return
             }
+            models[name]=model
         }
-        next(0)
+        completion(nil)
     }
     static func modelKey(player:Bool,variant:Int)->String {
         player ? "hero" : (variant%2==0 ? "bot_a" : "bot_b")
     }
     static func makeHero()->RealActor? {
-        guard let asset=assets["hero"] else{return nil}
-        return autoreleasepool { RealActor(asset:asset) }
+        guard let mesh=models["bot_a"] else{return nil}
+        return RealActor(mesh:mesh)
     }
     static func borrowBot(_ key:String)->RealActor? {
         if var free=actorPool[key],let actor=free.popLast() {
-            actorPool[key]=free
-            return actor
+            actorPool[key]=free;return actor
         }
-        guard (actorCounts[key] ?? 0)<maxActorsPerBotModel,let asset=assets[key] else{return nil}
-        guard let actor=autoreleasepool(invoking:{RealActor(asset:asset)}) else{return nil}
-        actorCounts[key,default:0]+=1
+        guard (actorCounts[key] ?? 0)<maxActorsPerBotModel,let mesh=models[key] else{return nil}
+        let actor=RealActor(mesh:mesh);actorCounts[key,default:0]+=1
         return actor
     }
     static func recycleBot(_ actor:RealActor,key:String) {
-        actor.reset()
-        actor.node.removeFromParentNode()
-        actorPool[key,default:[]].append(actor)
+        actor.reset();actor.node.removeFromParentNode();actorPool[key,default:[]].append(actor)
     }
     static func resetActorPool() {
-        actorPool.removeAll()
-        actorCounts.removeAll()
+        actorPool.removeAll();actorCounts.removeAll()
+    }
+    static func decodeImage(_ url:URL,maxSize:Int)->UIImage? {
+        guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
+        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceThumbnailMaxPixelSize:maxSize,
+            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceShouldCacheImmediately:true]
+        guard let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return nil}
+        return UIImage(cgImage:cg)
     }
     static func image(_ name:String)->UIImage? {
         if let i=images[name] {return i}
-        guard let url=file(name,"jpg"),
-              let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
-        // Keep original 2K assets in the IPA; decode normal/roughness at 1K.
-        let maxSize=name.hasSuffix("_diff") ? 2048 : 1024
-        let options:[CFString:Any]=[
-            kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceThumbnailMaxPixelSize:maxSize,
-            kCGImageSourceCreateThumbnailWithTransform:true,
-            kCGImageSourceShouldCacheImmediately:true
-        ]
-        guard let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return nil}
-        let i=UIImage(cgImage:cg)
-        images[name]=i
-        return i
+        guard let url=file(name,"jpg"),let i=decodeImage(url,maxSize:1024) else{return nil}
+        images[name]=i;return i
     }
     static func surface(_ id:String,u:CGFloat=1,v:CGFloat=1)->SCNMaterial {
-        let repeatU=max(1,(u*2).rounded()/2)
-        let repeatV=max(1,(v*2).rounded()/2)
+        let repeatU=max(1,(u*2).rounded()/2),repeatV=max(1,(v*2).rounded()/2)
         let key="\(id)/\(repeatU)/\(repeatV)"
-        if let m=materials[key] { return m }
-        let m=SCNMaterial(); m.lightingModel = .physicallyBased
+        if let m=materials[key] {return m}
+        let m=SCNMaterial();m.lightingModel = .lambert
         m.diffuse.contents=(image(id+"_diff") as Any?) ?? UIColor(white:0.45,alpha:1)
-        m.normal.contents=image(id+"_nor")
-        m.roughness.contents=(image(id+"_rough") as Any?) ?? NSNumber(value:0.82)
-        m.metalness.contents=NSNumber(value:0)
-        for p in [m.diffuse,m.normal,m.roughness] {
-            p.wrapS = .repeat; p.wrapT = .repeat
-            p.minificationFilter = .linear; p.magnificationFilter = .linear; p.mipFilter = .linear
-            p.maxAnisotropy=4
-            p.contentsTransform=SCNMatrix4MakeScale(Float(repeatU),Float(repeatV),1)
-        }
-        materials[key]=m; return m
+        m.diffuse.wrapS = .repeat;m.diffuse.wrapT = .repeat
+        m.diffuse.minificationFilter = .linear;m.diffuse.magnificationFilter = .linear
+        m.diffuse.mipFilter = .linear;m.diffuse.maxAnisotropy=2
+        m.diffuse.contentsTransform=SCNMatrix4MakeScale(Float(repeatU),Float(repeatV),1)
+        materials[key]=m;return m
     }
     static func sky(_ scene:SCNScene) {
-        if let url=file("sky","hdr") {
-            scene.background.contents=url
-            scene.lightingEnvironment.contents=url
-            scene.lightingEnvironment.intensity=1.0
-        }
+        scene.background.contents=rgb(0.62,0.76,0.84)
+        // Skip costly HDR environment-map conversion and convolution.
     }
     static func box(_ w:CGFloat,_ h:CGFloat,_ l:CGFloat,_ id:String,tile:CGFloat=2)->SCNNode {
-        let g=SCNBox(width:w,height:h,length:l,chamferRadius:0.012)
-        let front=surface(id,u:w/tile,v:h/tile)
-        let side=surface(id,u:l/tile,v:h/tile)
-        let top=surface(id,u:w/tile,v:l/tile)
-        g.materials=[front,side,front,side,top,top]
-        return SCNNode(geometry:g)
+        let key="\(id)/\(w)/\(h)/\(l)/\(tile)"
+        if let g=boxes[key] {return SCNNode(geometry:g)}
+        let g=SCNBox(width:w,height:h,length:l,chamferRadius:0)
+        g.materials=[surface(id,u:max(w,l)/tile,v:h/tile)]
+        boxes[key]=g;return SCNNode(geometry:g)
     }
 }
 final class RealActor {
     let node=SCNNode()
-    private let root=SCNNode()
-    private var clips=[String:SCNAnimationPlayer]()
-    private var playing:String?
-    private var actionTime:Float=0
-    private var actionName:String?
-    init?(asset:GLTFAsset) {
-        let source=GLTFSCNSceneSource(asset:asset)
-        guard let scene=source.defaultScene,!scene.rootNode.childNodes.isEmpty else { return nil }
-        for child in scene.rootNode.childNodes { root.addChildNode(child) }
-        let (lo,hi)=root.boundingBox
-        let height=hi.y-lo.y
-        // Ara's exports use metres, Y-up, forward +Z. The game faces -Z.
-        if height.isFinite && height>0.01 {
-            let scale=1.78/height
-            root.scale=SCNVector3(scale,scale,scale); root.position.y = -lo.y*scale
-        }
-        let pivot=SCNNode(); pivot.eulerAngles.y = .pi
-        pivot.addChildNode(root); node.addChildNode(pivot)
-        for entry in source.animations {
-            let k=entry.name.lowercased().components(separatedBy:CharacterSet.alphanumerics.inverted).filter{!$0.isEmpty}.joined(separator:"_")
-            let p=entry.animationPlayer
-            p.animation.usesSceneTimeBase=false
-            p.animation.blendInDuration=0.13
-            p.animation.blendOutDuration=0.15
-            p.animation.repeatCount = .greatestFiniteMagnitude
-            clips[k]=p
-        }
-        play(["rifle_idle_low_ready","idle"],loop:true)
+    private let mesh:MobileMesh
+    private var clip="idle",frameIndex = -1
+    private var time:Float=0
+    fileprivate init(mesh:MobileMesh) {
+        self.mesh=mesh
+        node.geometry=mesh.geometry(clip:"idle",index:0)
     }
-    func reset() {
-        if let previous=playing,let old=clips[previous] { old.stop(withBlendOutDuration:0) }
-        root.removeAnimation(forKey:"motion",blendOutDuration:0)
-        playing=nil; actionName=nil; actionTime=0
-        play(["rifle_idle_low_ready","idle"],loop:true)
-    }
-    private func choose(_ candidates:[String])->String? {
-        for n in candidates { if clips[n] != nil { return n } }
-        for n in candidates { if let k=clips.keys.sorted().first(where:{$0.hasPrefix(n+"_")}) { return k } }
-        return nil
-    }
-    private func play(_ options:[String],loop:Bool) {
-        guard let k=choose(options),let p=clips[k] else{return}
-        if playing==k && loop { return }
-        if let previous=playing,let old=clips[previous] { old.stop(withBlendOutDuration:0.10) }
-        root.removeAnimation(forKey:"motion",blendOutDuration:0.10)
-        p.animation.repeatCount=loop ? .greatestFiniteMagnitude : 1
-        root.addAnimationPlayer(p,forKey:"motion"); p.play(); playing=k
-    }
+    func reset() {clip="idle";frameIndex = -1;time=0;node.geometry=mesh.geometry(clip:"idle",index:0)}
     func update(dt:Float,speed:Float,aim:Bool) {
-        actionTime=max(0,actionTime-dt)
-        if actionTime>0 {return}
-        if actionName != nil { actionName=nil; playing=nil }
-        if speed>5.5 { play(["rifle_run","run"],loop:true) }
-        else if speed>0.25 { play(aim ? ["rifle_walk","walk"] : ["rifle_walk","walk"],loop:true) }
-        else { play(["rifle_idle","idle"],loop:true) }
+        let next=speed>5.5 ? "run" : speed>0.25 ? "walk" : "idle"
+        if next != clip {clip=next;time=0;frameIndex = -1}
+        guard let c=mesh.spec.clips[clip],!c.frames.isEmpty,c.duration>0 else{return}
+        time=(time+dt).truncatingRemainder(dividingBy:c.duration)
+        let index=min(c.frames.count-1,Int(time/c.duration*Float(c.frames.count)))
+        if index != frameIndex,let g=mesh.geometry(clip:clip,index:index) {
+            node.geometry=g;frameIndex=index
+        }
     }
     func event(_ name:String) {
-        if name=="fire" {
-            if actionTime>0 { return }
-            guard choose(["rifle_fire","rifle_shoot","shoot","fire"]) != nil else{return}
-            actionName=name; actionTime=0.18; play(["rifle_fire","rifle_shoot","shoot","fire"],loop:false)
-        } else if name=="reload" {
-            guard choose(["rifle_reload","reload"]) != nil else{return}
-            actionName=name; actionTime=1.45; play(["rifle_reload","reload"],loop:false)
-        }
+        // Baked locomotion only in stability build; gameplay fire/reload remains.
     }
 }

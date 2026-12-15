@@ -159,8 +159,8 @@ final class Battle {
         scene.fogColor=rgb(0.65,0.77,0.80); scene.fogStartDistance=115; scene.fogEndDistance=320
         RealArt.sky(scene)
         let amb=SCNNode(); amb.light=SCNLight(); amb.light?.type = .ambient; amb.light?.intensity=370; amb.light?.color=rgb(0.77,0.83,0.94); scene.rootNode.addChildNode(amb)
-        let sun=SCNNode(); sun.light=SCNLight(); sun.light?.type = .directional; sun.light?.color=rgb(1,0.91,0.76); sun.light?.intensity=1250; sun.light?.castsShadow=true; sun.light?.shadowMapSize=CGSize(width:2048,height:2048); sun.light?.shadowRadius=3; sun.light?.shadowSampleCount=4; sun.eulerAngles=SCNVector3(-0.9,-0.6,0); scene.rootNode.addChildNode(sun)
-        camera.camera=SCNCamera(); camera.camera?.fieldOfView=64; camera.camera?.zNear=0.15; camera.camera?.zFar=390; camera.camera?.wantsHDR=true; camera.camera?.wantsExposureAdaptation=false; scene.rootNode.addChildNode(camera)
+        let sun=SCNNode(); sun.light=SCNLight(); sun.light?.type = .directional; sun.light?.color=rgb(1,0.94,0.83); sun.light?.intensity=900; sun.light?.castsShadow=false; sun.light?.shadowMapSize=CGSize(width:2048,height:2048); sun.light?.shadowRadius=3; sun.light?.shadowSampleCount=4; sun.eulerAngles=SCNVector3(-0.9,-0.6,0); scene.rootNode.addChildNode(sun)
+        camera.camera=SCNCamera(); camera.camera?.fieldOfView=64; camera.camera?.zNear=0.15; camera.camera?.zFar=390; camera.camera?.wantsHDR=false; camera.camera?.wantsExposureAdaptation=false; scene.rootNode.addChildNode(camera)
         makeMap(); world.addChildNode(player.node)
         for i in 0..<23 { let p=spawn(minDistance:13); let bot=Fighter(p:p,player:false,variant:i+1); bot.yaw=random(-.pi,.pi); bot.wander=P(x:random(-1,1),z:random(-1,1)).normalized; bot.cooldown=random(0.1,1.5); world.addChildNode(bot.node); bots.append(bot) }
         for i in 0..<72 { addLoot(spawn(minDistance:3),kind:i%4==0 ? 1 : 0) }
@@ -266,7 +266,7 @@ final class Battle {
         if abs(zoneRadius-lastRadius)<0.3 { return }; lastRadius=zoneRadius
         ring.geometry=nil; zoneRim.geometry=nil
         let g=SCNTorus(ringRadius:CGFloat(zoneRadius),pipeRadius:0.15); g.ringSegmentCount=96; g.pipeSegmentCount=6; g.materials=[solid(rgb(0.19,0.75,1),emission:rgb(0.05,0.22,0.45))]; ring.geometry=g; ring.position=vec(zoneCenter,0.18)
-        let wall=SCNCylinder(radius:CGFloat(zoneRadius),height:4); wall.radialSegmentCount=96
+        let wall=SCNCylinder(radius:CGFloat(zoneRadius),height:4); wall.radialSegmentCount=48
         let mat=SCNMaterial(); mat.diffuse.contents=rgb(0.12,0.62,1).withAlphaComponent(0.075); mat.lightingModel = .constant; mat.isDoubleSided=true; mat.writesToDepthBuffer=false
         let invisible=SCNMaterial(); invisible.transparency=0; invisible.writesToDepthBuffer=false; wall.materials=[mat,invisible,invisible]; zoneRim.geometry=wall; zoneRim.position=vec(zoneCenter,2)
     }

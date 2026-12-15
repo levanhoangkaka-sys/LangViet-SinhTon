@@ -13,7 +13,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
-final class GameController: UIViewController {
+final class GameController: UIViewController, SCNSceneRendererDelegate {
     private var game: Battle!
     private var display: CADisplayLink?
     private var last: CFTimeInterval = 0
@@ -22,6 +22,9 @@ final class GameController: UIViewController {
     private let loading = UILabel()
     private let startButton = UIButton(type:.system)
     private var preparing=false
+    private var firstFrame=false
+    private var smokeWritten=false
+    private var lastHUDUpdate:CFTimeInterval=0
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
@@ -30,7 +33,9 @@ final class GameController: UIViewController {
         view.backgroundColor = .black
         sceneView.frame = view.bounds
         sceneView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        sceneView.antialiasingMode = .multisampling2X
+        sceneView.antialiasingMode = .none
+        sceneView.contentScaleFactor = 1
+        sceneView.delegate=self
         sceneView.preferredFramesPerSecond = 30
         sceneView.isPlaying = false
         sceneView.rendersContinuously = false
@@ -49,7 +54,7 @@ final class GameController: UIViewController {
         loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nĐang nạp mô hình và vật liệu HD…"
         view.addSubview(loading)
         hud.isHidden=true
-        loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nHD 0.2.1"
+        loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nMOBILE HD 0.2.2"
         startButton.frame=CGRect(x:view.bounds.midX-105,y:view.bounds.midY+42,width:210,height:48)
         startButton.autoresizingMask=[.flexibleLeftMargin,.flexibleRightMargin,.flexibleTopMargin,.flexibleBottomMargin]
         startButton.setTitle("VÀO TRẬN",for:.normal)
@@ -63,6 +68,7 @@ final class GameController: UIViewController {
             DispatchQueue.main.asyncAfter(deadline:.now()+1) { [weak self] in self?.startMatch() }
         }
         display = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        display?.preferredFramesPerSecond=30
         display?.add(to: .main, forMode: .common)
         display?.isPaused=true
         NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.willResignActiveNotification, object: nil)
@@ -74,7 +80,9 @@ final class GameController: UIViewController {
     @objc private func startMatch() {
         guard !preparing else{return}
         preparing=true
+        hud.isHidden=true
         startButton.isHidden=true
+        UserDefaults.standard.set("loading assets",forKey:"launchStage")
         loading.isHidden=false
         loading.text="Đang nạp nhân vật và vật liệu HD…"
         RealArt.prepare { [weak self] error in
@@ -100,6 +108,8 @@ final class GameController: UIViewController {
         hud.releaseGame()
         game=nil
         RealArt.resetActorPool()
+        UserDefaults.standard.set("creating scene",forKey:"launchStage")
+        firstFrame=false;smokeWritten=false
         game=autoreleasepool { Battle() }
         sceneView.scene = game.scene
         sceneView.pointOfView = game.camera
@@ -110,25 +120,41 @@ final class GameController: UIViewController {
         hud.onWeapon = { [weak self] in self?.game.switchWeapon() }
         hud.onHeal = { [weak self] in self?.game.heal() }
         hud.onRestart = { [weak self] in self?.startMatch() }
-        last=0
+        last=0;lastHUDUpdate=0
         hud.refresh(game)
-        hud.isHidden=false
-        loading.isHidden=true
-        startButton.isHidden=true
-        preparing=false
+        hud.isHidden=true
+        loading.text="Đang dựng hình trận đấu…"
+        UserDefaults.standard.set("waiting for first frame",forKey:"launchStage")
         sceneView.isPlaying=true
         sceneView.rendersContinuously=true
-        display?.isPaused=UIApplication.shared.applicationState != .active
-        if ProcessInfo.processInfo.arguments.contains("--ci-smoke") {
-            let marker=FileManager.default.temporaryDirectory.appendingPathComponent("langviet-scene-ready.txt")
-            try? "battle ready".write(to:marker,atomically:true,encoding:.utf8)
+    }
+    nonisolated func renderer(_ renderer: SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self=self,self.preparing,!self.firstFrame,self.game?.scene === scene else{return}
+            self.firstFrame=true
+            self.preparing=false
+            self.loading.isHidden=true
+            self.hud.isHidden=false
+            self.startButton.isHidden=true
+            self.last=0
+            UserDefaults.standard.set("rendered first frame",forKey:"launchStage")
+            self.display?.isPaused=UIApplication.shared.applicationState != .active
         }
     }
+
     @objc private func tick(_ link: CADisplayLink) {
-        guard let game = game else { return }
+        guard let game=game,firstFrame,!preparing else{return}
         let dt = last == 0 ? 0 : min(0.05, Float(link.timestamp-last))
         last = link.timestamp
         game.step(dt: dt, move: hud.movement, firing: hud.firing, sprint: hud.sprinting, aim: hud.aiming)
-        hud.refresh(game)
+        if link.timestamp-lastHUDUpdate>=1.0/15.0 {hud.refresh(game);lastHUDUpdate=link.timestamp}
+        if !smokeWritten && game.elapsed>=3 {
+            smokeWritten=true
+            UserDefaults.standard.set("battle running",forKey:"launchStage")
+            if ProcessInfo.processInfo.arguments.contains("--ci-smoke") {
+                let marker=FileManager.default.temporaryDirectory.appendingPathComponent("langviet-scene-ready.txt")
+                try? "rendered and simulated 3 seconds".write(to:marker,atomically:true,encoding:.utf8)
+            }
+        }
     }
 }
