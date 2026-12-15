@@ -20,13 +20,19 @@ APP=sim-build/Build/Products/Release-iphonesimulator/LangViet.app
 BUNDLE=vn.kwavkkiu.langviet
 xcrun simctl install "$UDID" "$APP"
 DATA="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)"
-rm -f "$DATA/tmp/langviet-scene-ready.txt"
+rm -f "$DATA/tmp/langviet-scene-ready.txt" "$DATA/tmp/langviet-stage.txt" "$DATA/tmp/langviet-flow.txt"
 xcrun simctl launch "$UDID" "$BUNDLE" --ci-smoke | tee smoke/launch.log
-for i in $(seq 1 75); do
+for i in $(seq 1 180); do
+    stage="$(cat "$DATA/tmp/langviet-stage.txt" 2>/dev/null || true)"
+    case "$stage" in
+      data|login|lobby|queue|match-loading|waiting)
+        if [[ ! -e "smoke/$stage.png" ]]; then xcrun simctl io "$UDID" screenshot "smoke/$stage.png" || true; fi ;;
+    esac
     if [[ -s "$DATA/tmp/langviet-scene-ready.txt" ]]; then
         xcrun simctl io "$UDID" screenshot smoke/battle.png
         sleep 5
         xcrun simctl spawn "$UDID" launchctl list | grep -F "$BUNDLE" > smoke/process.txt
+        cp "$DATA/tmp/langviet-flow.txt" smoke/flow.txt
         cat "$DATA/tmp/langviet-scene-ready.txt" | tee smoke/result.txt
         exit 0
     fi

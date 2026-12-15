@@ -55,11 +55,11 @@ final class Fighter {
     var scanTimer:Float=0
     var p: P; var hp: Float=100; var yaw: Float=0; var phase: Float=0; var cooldown: Float=0; var think: Float=0; var wander=P.zero
     var alive: Bool { hp>0 }
-    init(p: P, player: Bool, variant: Int) {
+    init(p: P, player: Bool, variant: Int, displayName:String?=nil) {
         self.p=p
         modelKey=RealArt.modelKey(player:player,variant:variant)
         let names=["Minh","Huy","Linh","Nam","Ph\u{00fa}c","Quang","An","B\u{00ec}nh","Duy","Trang","Th\u{1ea3}o","Khoa","H\u{00e0}","Tu\u{1ea5}n","Long","Ng\u{1ecdc}","H\u{00f2}a","S\u{01a1}n"]
-        name=names[variant%names.count]
+        name=displayName ?? names[variant%names.count]
         if player,let actor=RealArt.makeHero() {
             visual=actor; node.addChildNode(actor.node); node.position=vec(p); return
         }
@@ -218,7 +218,8 @@ final class Loot {
 
 final class Battle {
     let scene=SCNScene(); let camera=SCNNode(); let world=SCNNode()
-    let player=Fighter(p:P(x:0,z:34),player:true,variant:0)
+    let player:Fighter
+    let mode:LocalMatchMode
     var bots=[Fighter](); var obstacles=[Obstacle](); var rooms=[Obstacle](); var loot=[Loot]()
     let worldHalf:Float=384
     let streamedWorld=StreamedWorld()
@@ -256,7 +257,10 @@ final class Battle {
     var aliveCount:Int { bots.filter{$0.alive}.count+(player.alive ? 1 : 0) }
     var gun:Gun { weapon.map{guns[$0]} ?? Arsenal.empty }
     var zoneCountdown:Int { max(0,Int(ceil(zoneTime))) }
-    init() {
+    init(mode:LocalMatchMode = .classic,playerName:String="Khách",opponents:[String]=[]) {
+        self.mode=mode
+        self.player=Fighter(p:P(x:0,z:34),player:true,variant:0,displayName:playerName)
+        zoneRadius=mode.initialRadius;zoneTime=mode.firstTime
         scene.rootNode.addChildNode(world)
         scene.background.contents=rgb(0.65,0.77,0.80)
         scene.fogColor=rgb(0.65,0.77,0.80); scene.fogStartDistance=145; scene.fogEndDistance=520
@@ -267,7 +271,7 @@ final class Battle {
         streamedWorld.attach(world,near:player.p)
         makeMap();world.addChildNode(player.node)
         updateScenery(dt:1)
-        for i in 0..<31 { let p=spawn(minDistance:13); let bot=Fighter(p:p,player:false,variant:i+1); bot.yaw=random(-.pi,.pi); bot.wander=P(x:random(-1,1),z:random(-1,1)).normalized; bot.cooldown=random(0.1,1.5); world.addChildNode(bot.node); bots.append(bot) }
+        for i in 0..<(mode.fighters-1) { let p=spawn(minDistance:13); let bot=Fighter(p:p,player:false,variant:i+1,displayName:opponents.indices.contains(i) ? opponents[i]:nil); bot.yaw=random(-.pi,.pi); bot.wander=P(x:random(-1,1),z:random(-1,1)).normalized; bot.cooldown=random(0.1,1.5); world.addChildNode(bot.node); bots.append(bot) }
         for i in 0..<90 {
             let p=spawn(minDistance:5);let w=i%guns.count
             addLoot(p,kind:2+w);addLoot(p+P(x:0.75,z:0.20),kind:Arsenal.ammoKind(guns[w].ammo))
@@ -303,7 +307,7 @@ final class Battle {
     func obstacle(_ p:P,_ w:Float,_ l:Float,_ h:Float) { obstacles.append(Obstacle(center:p,half:P(x:w/2,z:l/2),height:h)) }
     func blocked(_ p:P,_ r:Float=0.43) -> Bool { abs(p.x)>379 || abs(p.z)>379 || obstacles.contains{$0.contains(p,r)} }
     func spawn(minDistance:Float) -> P {
-        for _ in 0..<300 { let p=P(x:random(-335,335),z:random(-335,335)); if !blocked(p,1) && (p-player.p).length>minDistance && (p-zoneCenter).length<345 && !bots.contains(where:{($0.p-p).length<3}) { return p } }; return P(x:0,z:0)
+        for _ in 0..<300 { let p=P(x:random(-335,335),z:random(-335,335)); if !blocked(p,1) && (p-player.p).length>minDistance && (p-zoneCenter).length<zoneRadius-5 && !bots.contains(where:{($0.p-p).length<3}) { return p } }; return P(x:0,z:0)
     }
     func move(_ a:Fighter,_ delta:P) {
         var p=a.p; let px=P(x:p.x+delta.x,z:p.z); if !blocked(px) && abs(WorldHeight.at(px)-WorldHeight.at(p))<0.6 { p=px }
@@ -450,8 +454,8 @@ final class Battle {
         let invisible=SCNMaterial(); invisible.transparency=0; invisible.writesToDepthBuffer=false; wall.materials=[mat,invisible,invisible]; zoneRim.geometry=wall; zoneRim.position=vec(zoneCenter,2)
     }
     func advanceZone(_ dt:Float) {
-        let radii:[Float]=[350,255,155,90,42,15,6]
-        let durations:[Float]=[100,80,65,55,45,35,28]
+        let radii=mode.radii
+        let durations=mode.durations
         zoneTime-=dt
         if zoneTime<=0 && zoneStage<radii.count-1 { zoneStage+=1; zoneTime=durations[zoneStage]; show("Vòng bo đang thu hẹp!") }
         if zoneStage>0 { let progress=clamp(1-zoneTime/durations[zoneStage],0,1); zoneRadius=lerp(radii[zoneStage-1],radii[zoneStage],progress) }

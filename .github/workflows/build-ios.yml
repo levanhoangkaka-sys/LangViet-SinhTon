@@ -6,6 +6,7 @@ on:
     paths: ['LangViet.xcodeproj/**', 'LangViet/**', 'scripts/**', 'licenses/**', '.github/workflows/build-ios.yml']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: langviet-ios-hd
   cancel-in-progress: false
@@ -27,23 +28,48 @@ jobs:
             LangViet/Art/sky.hdr
             ~/.cache/ara3d
           key: langviet-source-art-v3-${{ hashFiles('scripts/prepare_real_art.py', 'licenses/GLTFKit2.txt') }}
+      - name: Restore previously verified v0.4 asset bundle
+        id: reuse
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: hd-art-inputs
+          run-id: 49602602486
+          github-token: ${{ github.token }}
+          path: reused
+      - name: Restore reusable native assets
+        id: restored
+        run: |
+          if test -s reused/hd-art-inputs.tar.gz; then
+            tar -xzf reused/hd-art-inputs.tar.gz
+            test -s LangViet/Art/World/manifest.json
+            test -s LangViet/Art/Mobile/hero/mesh.json
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Generate sound and icon
+        if: steps.restored.outputs.ready != 'true'
         run: python3 -u scripts/prepare_assets.py
       - name: Download textures and generate rigged characters
+        if: steps.restored.outputs.ready != 'true'
         run: |
           set -o pipefail
           python3 -u scripts/prepare_real_art.py 2>&1 | tee asset-build.log
       - name: Bake mobile native meshes
+        if: steps.restored.outputs.ready != 'true'
         run: |
           python3 -m venv "$RUNNER_TEMP/mobile-venv"
           "$RUNNER_TEMP/mobile-venv/bin/pip" install --disable-pip-version-check numpy Pillow
           "$RUNNER_TEMP/mobile-venv/bin/python" scripts/bake_mobile.py LangViet/Art
       - name: Generate native village assets using Blender
+        if: steps.restored.outputs.ready != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends blender python3-numpy python3-pil
           blender --background --factory-startup --python-exit-code 1 --python scripts/bake_environment.py -- "$PWD/LangViet/Art"
       - name: Bake 144 playable high-resolution world tiles
+        if: steps.restored.outputs.ready != 'true'
         run: |
           set -o pipefail
           "$RUNNER_TEMP/mobile-venv/bin/python" -u scripts/bake_world.py LangViet/Art | tee world-bake.log
@@ -161,20 +187,20 @@ jobs:
           test -s Payload/LangViet.app/Art/Mobile/hero/idle0.bin
           otool -L Payload/LangViet.app/LangViet | tee linked-frameworks.log
           if grep -F GLTFKit2 linked-frameworks.log; then echo 'Unexpected GLTF runtime dependency'; exit 1; fi
-          zip -qr LangViet-WorldHD-v0.4-unsigned.ipa Payload
-          unzip -tq LangViet-WorldHD-v0.4-unsigned.ipa
-          bytes=$(stat -f%z LangViet-WorldHD-v0.4-unsigned.ipa)
+          zip -qr LangViet-WorldHD-v0.5-unsigned.ipa Payload
+          unzip -tq LangViet-WorldHD-v0.5-unsigned.ipa
+          bytes=$(stat -f%z LangViet-WorldHD-v0.5-unsigned.ipa)
           echo "Actual compressed IPA bytes: $bytes"
           test "$bytes" -ge 700000000 || { echo 'IPA is below requested 700 MB; do not release'; exit 1; }
-          du -sh Payload/LangViet.app LangViet-WorldHD-v0.4-unsigned.ipa
+          du -sh Payload/LangViet.app LangViet-WorldHD-v0.5-unsigned.ipa
       - name: Run first-frame and battle smoke test
         run: |
           bash scripts/smoke_ios.sh
-          grep -F '144 world chunks; loot flow passed; rendered and simulated 3 seconds' smoke/result.txt
+          grep -F 'full local flow passed; 144 world chunks; loot flow passed; rendered and simulated 3 seconds' smoke/result.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: LangViet-WorldHD-v0.4-unsigned
-          path: LangViet-WorldHD-v0.4-unsigned.ipa
+          name: LangViet-WorldHD-v0.5-unsigned
+          path: LangViet-WorldHD-v0.5-unsigned.ipa
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
