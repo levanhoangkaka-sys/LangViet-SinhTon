@@ -1,0 +1,32 @@
+name: Build unsigned iOS package
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['LangViet.xcodeproj/**', 'LangViet/**', 'source.zip.b64']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore source if packaged
+        run: |
+          if [ -f source.zip.b64 ]; then
+            base64 -D -i source.zip.b64 -o source.zip
+            unzip -q source.zip
+            cd LangVietSurvival
+          fi
+      - name: Compile and package
+        run: |
+          if [ -d LangVietSurvival ]; then cd LangVietSurvival; fi
+          xcodebuild -project LangViet.xcodeproj -scheme LangViet -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/LangViet.app Payload/
+          zip -qr "$GITHUB_WORKSPACE/LangViet-unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LangViet-unsigned
+          path: LangViet-unsigned.ipa
