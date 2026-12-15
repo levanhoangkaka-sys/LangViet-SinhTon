@@ -20,6 +20,8 @@ final class GameController: UIViewController {
     private let sceneView = SCNView()
     private let hud = BattleHUD()
     private let loading = UILabel()
+    private let startButton = UIButton(type:.system)
+    private var preparing=false
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
@@ -29,9 +31,9 @@ final class GameController: UIViewController {
         sceneView.frame = view.bounds
         sceneView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         sceneView.antialiasingMode = .multisampling2X
-        sceneView.preferredFramesPerSecond = 60
-        sceneView.isPlaying = true
-        sceneView.rendersContinuously = true
+        sceneView.preferredFramesPerSecond = 30
+        sceneView.isPlaying = false
+        sceneView.rendersContinuously = false
         sceneView.backgroundColor = UIColor(red: 0.69, green: 0.79, blue: 0.76, alpha: 1)
         view.addSubview(sceneView)
         hud.frame = view.bounds
@@ -47,26 +49,58 @@ final class GameController: UIViewController {
         loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nĐang nạp mô hình và vật liệu HD…"
         view.addSubview(loading)
         hud.isHidden=true
-        RealArt.prepare { [weak self] error in
-            guard let self=self else{return}
-            if let error=error {
-                self.loading.text="Không thể nạp tài nguyên HD\n"+error
-                return
-            }
-            self.newGame()
-            self.loading.removeFromSuperview()
-            self.hud.isHidden=false
+        loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nHD 0.2.1"
+        startButton.frame=CGRect(x:view.bounds.midX-105,y:view.bounds.midY+42,width:210,height:48)
+        startButton.autoresizingMask=[.flexibleLeftMargin,.flexibleRightMargin,.flexibleTopMargin,.flexibleBottomMargin]
+        startButton.setTitle("VÀO TRẬN",for:.normal)
+        startButton.setTitleColor(.white,for:.normal)
+        startButton.titleLabel?.font=UIFont.systemFont(ofSize:17,weight:.bold)
+        startButton.backgroundColor=UIColor(red:0.31,green:0.39,blue:0.18,alpha:1)
+        startButton.layer.cornerRadius=8
+        startButton.addTarget(self,action:#selector(startMatch),for:.touchUpInside)
+        view.addSubview(startButton)
+        if ProcessInfo.processInfo.arguments.contains("--ci-smoke") {
+            DispatchQueue.main.asyncAfter(deadline:.now()+1) { [weak self] in self?.startMatch() }
         }
         display = CADisplayLink(target: self, selector: #selector(tick(_:)))
         display?.add(to: .main, forMode: .common)
+        display?.isPaused=true
         NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(resume), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
     deinit { display?.invalidate(); NotificationCenter.default.removeObserver(self) }
     @objc private func suspend() { display?.isPaused = true; hud.clearInputs(); last = 0 }
-    @objc private func resume() { last = 0; display?.isPaused = false }
+    @objc private func resume() { last = 0; display?.isPaused = game==nil || preparing }
+    @objc private func startMatch() {
+        guard !preparing else{return}
+        preparing=true
+        startButton.isHidden=true
+        loading.isHidden=false
+        loading.text="Đang nạp nhân vật và vật liệu HD…"
+        RealArt.prepare { [weak self] error in
+            guard let self=self else{return}
+            if let error=error {
+                self.preparing=false
+                self.loading.text="Không thể nạp tài nguyên HD\n"+error
+                self.startButton.setTitle("THỬ LẠI",for:.normal)
+                self.startButton.isHidden=false
+                return
+            }
+            self.loading.text="Đang tạo bản đồ Việt Nam…"
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.1) { [weak self] in self?.newGame() }
+        }
+    }
     private func newGame() {
-        game = Battle()
+        preparing=true
+        display?.isPaused=true
+        sceneView.isPlaying=false
+        sceneView.rendersContinuously=false
+        sceneView.pointOfView=nil
+        sceneView.scene=nil
+        hud.releaseGame()
+        game=nil
+        RealArt.resetActorPool()
+        game=autoreleasepool { Battle() }
         sceneView.scene = game.scene
         sceneView.pointOfView = game.camera
         hud.clearInputs()
@@ -75,9 +109,20 @@ final class GameController: UIViewController {
         hud.onReload = { [weak self] in self?.game.reload() }
         hud.onWeapon = { [weak self] in self?.game.switchWeapon() }
         hud.onHeal = { [weak self] in self?.game.heal() }
-        hud.onRestart = { [weak self] in self?.newGame() }
-        last = 0
+        hud.onRestart = { [weak self] in self?.startMatch() }
+        last=0
         hud.refresh(game)
+        hud.isHidden=false
+        loading.isHidden=true
+        startButton.isHidden=true
+        preparing=false
+        sceneView.isPlaying=true
+        sceneView.rendersContinuously=true
+        display?.isPaused=UIApplication.shared.applicationState != .active
+        if ProcessInfo.processInfo.arguments.contains("--ci-smoke") {
+            let marker=FileManager.default.temporaryDirectory.appendingPathComponent("langviet-scene-ready.txt")
+            try? "battle ready".write(to:marker,atomically:true,encoding:.utf8)
+        }
     }
     @objc private func tick(_ link: CADisplayLink) {
         guard let game = game else { return }

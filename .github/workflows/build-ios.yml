@@ -110,13 +110,18 @@ jobs:
           test -s Payload/LangViet.app/Art/bot_b.glb
           test -s Payload/LangViet.app/Art/manifest.json
           file Payload/LangViet.app/LangViet
-          zip -qr LangViet-HD-v0.2-unsigned.ipa Payload
-          unzip -tq LangViet-HD-v0.2-unsigned.ipa
-          du -sh Payload/LangViet.app LangViet-HD-v0.2-unsigned.ipa
+          test -s Payload/LangViet.app/Frameworks/GLTFKit2.framework/GLTFKit2
+          otool -L Payload/LangViet.app/LangViet | tee linked-frameworks.log
+          otool -l Payload/LangViet.app/LangViet | tee macho-load-commands.log
+          grep -F '@rpath/GLTFKit2.framework/GLTFKit2' linked-frameworks.log
+          grep -F 'path @executable_path/Frameworks' macho-load-commands.log
+          zip -qr LangViet-HD-v0.2.1-unsigned.ipa Payload
+          unzip -tq LangViet-HD-v0.2.1-unsigned.ipa
+          du -sh Payload/LangViet.app LangViet-HD-v0.2.1-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: LangViet-HD-v0.2-unsigned
-          path: LangViet-HD-v0.2-unsigned.ipa
+          name: LangViet-HD-v0.2.1-unsigned
+          path: LangViet-HD-v0.2.1-unsigned.ipa
           retention-days: 7
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -126,5 +131,7 @@ jobs:
           path: |
             build.log
             resolve.log
+            linked-frameworks.log
+            macho-load-commands.log
           if-no-files-found: ignore
           retention-days: 7

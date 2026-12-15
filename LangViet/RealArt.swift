@@ -1,51 +1,90 @@
 import UIKit
 import SceneKit
 import GLTFKit2
+import ImageIO
 
 // All assets are downloaded or generated at build time. Gameplay is offline.
 enum RealArt {
     private static var assets=[String:GLTFAsset]()
     private static var images=[String:UIImage]()
     private static var materials=[String:SCNMaterial]()
+    private static var actorPool=[String:[RealActor]]()
+    private static var actorCounts=[String:Int]()
+    static let maxActorsPerBotModel=2
     static let models=["hero","bot_a","bot_b"]
     static func file(_ name:String,_ ext:String)->URL? {
         Bundle.main.url(forResource:name,withExtension:ext,subdirectory:"Art")
     }
+    // Load data serially and avoid building 3 full temporary SceneKit scenes.
     static func prepare(_ completion:@escaping (String?)->Void) {
-        if models.allSatisfy({assets[$0] != nil}) { completion(nil); return }
-        let group=DispatchGroup()
-        var errors=[String]()
-        for name in models {
-            guard let url=file(name,"glb") else { errors.append("Thiếu mô hình "+name); continue }
-            group.enter()
+        func next(_ index:Int) {
+            if index>=models.count { completion(nil); return }
+            let name=models[index]
+            if assets[name] != nil { next(index+1); return }
+            guard let url=file(name,"glb") else { completion("Thiếu mô hình "+name); return }
+            var finished=false
             GLTFAsset.load(with:url,options:[:]) { _,status,asset,error,_ in
-                if status == .complete {
-                    DispatchQueue.main.async {
-                        if let a=asset {
-                            let source=GLTFSCNSceneSource(asset:a)
-                            if let scene=source.defaultScene, !scene.rootNode.childNodes.isEmpty, !source.animations.isEmpty {
-                                assets[name]=a
-                            } else { errors.append("Mô hình không có cảnh hoặc hoạt ảnh: "+name) }
-                        } else { errors.append("Không đọc được "+name) }
-                        group.leave()
+                guard status == .complete || status == .error else { return }
+                DispatchQueue.main.async {
+                    guard !finished else {return}
+                    finished=true
+                    guard status == .complete,let a=asset,a.defaultScene != nil,!a.animations.isEmpty else {
+                        completion(error?.localizedDescription ?? ("Không đọc được mô hình "+name)); return
                     }
-                } else if status == .error {
-                    DispatchQueue.main.async { errors.append(error?.localizedDescription ?? name); group.leave() }
+                    assets[name]=a
+                    next(index+1)
                 }
             }
         }
-        group.notify(queue:.main) { completion(errors.isEmpty ? nil : errors.joined(separator:"\n")) }
+        next(0)
     }
-    static func asset(player:Bool,variant:Int)->GLTFAsset? {
-        assets[player ? "hero" : (variant%2==0 ? "bot_a" : "bot_b")]
+    static func modelKey(player:Bool,variant:Int)->String {
+        player ? "hero" : (variant%2==0 ? "bot_a" : "bot_b")
+    }
+    static func makeHero()->RealActor? {
+        guard let asset=assets["hero"] else{return nil}
+        return autoreleasepool { RealActor(asset:asset) }
+    }
+    static func borrowBot(_ key:String)->RealActor? {
+        if var free=actorPool[key],let actor=free.popLast() {
+            actorPool[key]=free
+            return actor
+        }
+        guard (actorCounts[key] ?? 0)<maxActorsPerBotModel,let asset=assets[key] else{return nil}
+        guard let actor=autoreleasepool(invoking:{RealActor(asset:asset)}) else{return nil}
+        actorCounts[key,default:0]+=1
+        return actor
+    }
+    static func recycleBot(_ actor:RealActor,key:String) {
+        actor.reset()
+        actor.node.removeFromParentNode()
+        actorPool[key,default:[]].append(actor)
+    }
+    static func resetActorPool() {
+        actorPool.removeAll()
+        actorCounts.removeAll()
     }
     static func image(_ name:String)->UIImage? {
-        if let i=images[name] { return i }
-        guard let url=file(name,"jpg"),let i=UIImage(contentsOfFile:url.path) else { return nil }
-        images[name]=i; return i
+        if let i=images[name] {return i}
+        guard let url=file(name,"jpg"),
+              let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
+        // Keep original 2K assets in the IPA; decode normal/roughness at 1K.
+        let maxSize=name.hasSuffix("_diff") ? 2048 : 1024
+        let options:[CFString:Any]=[
+            kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceThumbnailMaxPixelSize:maxSize,
+            kCGImageSourceCreateThumbnailWithTransform:true,
+            kCGImageSourceShouldCacheImmediately:true
+        ]
+        guard let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return nil}
+        let i=UIImage(cgImage:cg)
+        images[name]=i
+        return i
     }
     static func surface(_ id:String,u:CGFloat=1,v:CGFloat=1)->SCNMaterial {
-        let key="\(id)/\(u)/\(v)"
+        let repeatU=max(1,(u*2).rounded()/2)
+        let repeatV=max(1,(v*2).rounded()/2)
+        let key="\(id)/\(repeatU)/\(repeatV)"
         if let m=materials[key] { return m }
         let m=SCNMaterial(); m.lightingModel = .physicallyBased
         m.diffuse.contents=(image(id+"_diff") as Any?) ?? UIColor(white:0.45,alpha:1)
@@ -55,8 +94,8 @@ enum RealArt {
         for p in [m.diffuse,m.normal,m.roughness] {
             p.wrapS = .repeat; p.wrapT = .repeat
             p.minificationFilter = .linear; p.magnificationFilter = .linear; p.mipFilter = .linear
-            p.maxAnisotropy=8
-            p.contentsTransform=SCNMatrix4MakeScale(Float(max(1,u)),Float(max(1,v)),1)
+            p.maxAnisotropy=4
+            p.contentsTransform=SCNMatrix4MakeScale(Float(repeatU),Float(repeatV),1)
         }
         materials[key]=m; return m
     }
@@ -97,7 +136,7 @@ final class RealActor {
         let pivot=SCNNode(); pivot.eulerAngles.y = .pi
         pivot.addChildNode(root); node.addChildNode(pivot)
         for entry in source.animations {
-            let k=entry.name.lowercased().replacingOccurrences(of:" ",with:"_").replacingOccurrences(of:"-",with:"_")
+            let k=entry.name.lowercased().components(separatedBy:CharacterSet.alphanumerics.inverted).filter{!$0.isEmpty}.joined(separator:"_")
             let p=entry.animationPlayer
             p.animation.usesSceneTimeBase=false
             p.animation.blendInDuration=0.13
@@ -105,7 +144,13 @@ final class RealActor {
             p.animation.repeatCount = .greatestFiniteMagnitude
             clips[k]=p
         }
-        play(["rifle_idle","idle"],loop:true)
+        play(["rifle_idle_low_ready","idle"],loop:true)
+    }
+    func reset() {
+        if let previous=playing,let old=clips[previous] { old.stop(withBlendOutDuration:0) }
+        root.removeAnimation(forKey:"motion",blendOutDuration:0)
+        playing=nil; actionName=nil; actionTime=0
+        play(["rifle_idle_low_ready","idle"],loop:true)
     }
     private func choose(_ candidates:[String])->String? {
         for n in candidates { if clips[n] != nil { return n } }

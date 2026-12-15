@@ -45,22 +45,27 @@ final class Fighter {
     let node=SCNNode(); let torso=SCNNode(); let leftLeg=SCNNode(); let rightLeg=SCNNode(); let leftArm=SCNNode(); let rightArm=SCNNode()
     let name: String
     private var visual:RealActor?
+    private let proxy=SCNNode()
+    let modelKey:String
+    var hasHDVisual:Bool { visual != nil }
     weak var opponent:Fighter?
     var scanTimer:Float=0
     var p: P; var hp: Float=100; var yaw: Float=0; var phase: Float=0; var cooldown: Float=0; var think: Float=0; var wander=P.zero
     var alive: Bool { hp>0 }
     init(p: P, player: Bool, variant: Int) {
         self.p=p
+        modelKey=RealArt.modelKey(player:player,variant:variant)
         let names=["Minh","Huy","Linh","Nam","Ph\u{00fa}c","Quang","An","B\u{00ec}nh","Duy","Trang","Th\u{1ea3}o","Khoa","H\u{00e0}","Tu\u{1ea5}n","Long","Ng\u{1ecdc}","H\u{00f2}a","S\u{01a1}n"]
         name=names[variant%names.count]
-        if let asset=RealArt.asset(player:player,variant:variant), let actor=RealActor(asset:asset) {
+        if player,let actor=RealArt.makeHero() {
             visual=actor; node.addChildNode(actor.node); node.position=vec(p); return
         }
+        node.addChildNode(proxy)
         let shirts=[rgb(0.25,0.36,0.22),rgb(0.20,0.29,0.30),rgb(0.37,0.26,0.20),rgb(0.43,0.37,0.24)]
         let cloth=player ? rgb(0.14,0.30,0.22) : shirts[variant%shirts.count]
         let skin=[rgb(0.76,0.54,0.36),rgb(0.66,0.44,0.28),rgb(0.84,0.64,0.46)][variant%3]
         let pants=rgb(0.22,0.24,0.20); let boots=rgb(0.12,0.12,0.10)
-        place(torso,node,0,0.96,0)
+        place(torso,proxy,0,0.96,0)
         place(block(0.49,0.56,0.29,cloth,chamfer:0.07),torso,0,0.20,0)
         place(block(0.43,0.39,0.12,rgb(0.32,0.35,0.21),chamfer:0.02),torso,0,0.20,-0.15)
         place(block(0.40,0.43,0.20,rgb(0.24,0.23,0.16),chamfer:0.05),torso,0,0.16,0.23)
@@ -76,7 +81,7 @@ final class Fighter {
             place(block(0.43,0.045,0.46,rgb(0.26,0.30,0.19),chamfer:0.02),torso,0,0.745,-0.015)
         }
         for (i,leg) in [(-1,leftLeg),(1,rightLeg)] {
-            place(leg,node,Float(i)*0.135,0.93,0)
+            place(leg,proxy,Float(i)*0.135,0.93,0)
             place(block(0.205,0.67,0.22,pants,chamfer:0.035),leg,0,-0.33,0)
             place(block(0.225,0.19,0.35,boots,chamfer:0.025),leg,0,-0.78,-0.055)
         }
@@ -93,6 +98,17 @@ final class Fighter {
         place(block(0.08,0.20,0.13,steel),gun,0,-0.13,0.015)
         place(gun,torso,0.19,0.17,-0.48)
         node.position=vec(p)
+    }
+    func setHDVisual(_ enabled:Bool) {
+        guard modelKey != "hero" else{return}
+        if enabled {
+            guard visual==nil,alive,let actor=RealArt.borrowBot(modelKey) else{return}
+            visual=actor; proxy.isHidden=true; node.addChildNode(actor.node)
+        } else if let actor=visual {
+            visual=nil
+            RealArt.recycleBot(actor,key:modelKey)
+            proxy.isHidden=false
+        }
     }
     func animate(dt: Float,speed: Float) {
         node.position=vec(p); node.eulerAngles.y = -yaw
@@ -127,6 +143,7 @@ final class Battle {
     var bots=[Fighter](); var obstacles=[Obstacle](); var rooms=[Obstacle](); var loot=[Loot]()
     let worldHalf:Float=160
     var recoil:Float=0
+    private var hdRefresh:Float=0.5
     let guns=[Gun(name:"VT-31",capacity:30,damage:26,interval:0.125,range:62,spread:0.023),Gun(name:"SM-9",capacity:45,damage:17,interval:0.085,range:35,spread:0.036),Gun(name:"DX-7",capacity:10,damage:55,interval:0.48,range:90,spread:0.009)]
     var weapon=0; var magazines=[30,45,10]; var reserves=[120,135,40]; var meds=2
     var kills=0; var elapsed:Float=0; var zoneRadius:Float=150; var zoneCenter=P.zero; var zoneStage=0; var zoneTime:Float=40
@@ -142,13 +159,30 @@ final class Battle {
         scene.fogColor=rgb(0.65,0.77,0.80); scene.fogStartDistance=115; scene.fogEndDistance=320
         RealArt.sky(scene)
         let amb=SCNNode(); amb.light=SCNLight(); amb.light?.type = .ambient; amb.light?.intensity=370; amb.light?.color=rgb(0.77,0.83,0.94); scene.rootNode.addChildNode(amb)
-        let sun=SCNNode(); sun.light=SCNLight(); sun.light?.type = .directional; sun.light?.color=rgb(1,0.91,0.76); sun.light?.intensity=1250; sun.light?.castsShadow=true; sun.light?.shadowMapSize=CGSize(width:2048,height:2048); sun.light?.shadowRadius=3; sun.light?.shadowSampleCount=8; sun.eulerAngles=SCNVector3(-0.9,-0.6,0); scene.rootNode.addChildNode(sun)
+        let sun=SCNNode(); sun.light=SCNLight(); sun.light?.type = .directional; sun.light?.color=rgb(1,0.91,0.76); sun.light?.intensity=1250; sun.light?.castsShadow=true; sun.light?.shadowMapSize=CGSize(width:2048,height:2048); sun.light?.shadowRadius=3; sun.light?.shadowSampleCount=4; sun.eulerAngles=SCNVector3(-0.9,-0.6,0); scene.rootNode.addChildNode(sun)
         camera.camera=SCNCamera(); camera.camera?.fieldOfView=64; camera.camera?.zNear=0.15; camera.camera?.zFar=390; camera.camera?.wantsHDR=true; camera.camera?.wantsExposureAdaptation=false; scene.rootNode.addChildNode(camera)
         makeMap(); world.addChildNode(player.node)
         for i in 0..<23 { let p=spawn(minDistance:13); let bot=Fighter(p:p,player:false,variant:i+1); bot.yaw=random(-.pi,.pi); bot.wander=P(x:random(-1,1),z:random(-1,1)).normalized; bot.cooldown=random(0.1,1.5); world.addChildNode(bot.node); bots.append(bot) }
         for i in 0..<72 { addLoot(spawn(minDistance:3),kind:i%4==0 ? 1 : 0) }
         addLoot(P(x:2,z:30),kind:0); addLoot(P(x:-2,z:30),kind:1)
         world.addChildNode(ring); world.addChildNode(zoneRim); updateRing(); updateCamera(dt:1,aim:false)
+    }
+    // The battle still simulates all 24 fighters. Only up to four nearby bots
+    // use animated HD meshes at once; farther bots use cheap distance LODs.
+    private func refreshBotVisuals(_ dt:Float) {
+        hdRefresh-=dt
+        guard hdRefresh<=0 else{return}
+        hdRefresh=0.40
+        let sorted=bots.filter{$0.alive && ($0.p-player.p).length<72}.sorted{($0.p-player.p).length<($1.p-player.p).length}
+        var selected=[Fighter]()
+        for key in ["bot_a","bot_b"] {
+            selected.append(contentsOf:sorted.filter{$0.modelKey==key}.prefix(RealArt.maxActorsPerBotModel))
+        }
+        for b in bots where b.hasHDVisual && (!selected.contains(where:{$0 === b})) {
+            if b.alive || b.node.parent==nil {b.setHDVisual(false)}
+        }
+        // At most one new scene import per refresh; never initialize 23 at launch.
+        if let b=selected.first(where:{!$0.hasHDVisual}) {b.setHDVisual(true)}
     }
     func obstacle(_ p:P,_ w:Float,_ l:Float,_ h:Float) { obstacles.append(Obstacle(center:p,half:P(x:w/2,z:l/2),height:h)) }
     func blocked(_ p:P,_ r:Float=0.43) -> Bool { abs(p.x)>157 || abs(p.z)>157 || obstacles.contains{$0.contains(p,r)} }
@@ -256,6 +290,7 @@ final class Battle {
         let speed:Float=(running ? 8.4 : aim ? 2.7 : 5.0)*min(1,input.length)
         move(player,movement.normalized*speed*dt); player.yaw=yaw; player.animate(dt:dt,speed:speed)
         updateCamera(dt:dt,aim:aim)
+        refreshBotVisuals(dt)
         if firing { fire(aim:aim) }
         for i in loot.indices.reversed() where (loot[i].p-player.p).length<1.65 {
             let l=loot.remove(at:i); l.node.removeFromParentNode(); GameAudio.shared.play("pickup")

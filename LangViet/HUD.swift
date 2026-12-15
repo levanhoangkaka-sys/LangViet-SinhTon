@@ -13,6 +13,7 @@ final class BattleHUD: UIView {
     required init?(coder:NSCoder) { fatalError() }
     func clearInputs() { touchesByID.removeAll(); lastLook.removeAll(); movement = .zero; joyPosition=joyCenter; firing=false; sprinting=false; aiming=false }
     func hideResult() { outcome=nil }
+    func releaseGame() { game=nil; outcome=nil; clearInputs(); setNeedsDisplay() }
     func refresh(_ g:Battle) { game=g; outcome=g.result; frameCounter+=1; setNeedsDisplay() }
     override func layoutSubviews() {
         super.layoutSubviews(); let safe=safeAreaInsets; let w=bounds.width,h=bounds.height; let left=max(12,safe.left+8),right=max(12,safe.right+8),top=max(8,safe.top+4),bottom=max(12,safe.bottom+5)
