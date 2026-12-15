@@ -19,6 +19,7 @@ final class GameController: UIViewController {
     private var last: CFTimeInterval = 0
     private let sceneView = SCNView()
     private let hud = BattleHUD()
+    private let loading = UILabel()
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
@@ -27,7 +28,7 @@ final class GameController: UIViewController {
         view.backgroundColor = .black
         sceneView.frame = view.bounds
         sceneView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        sceneView.antialiasingMode = .multisampling4X
+        sceneView.antialiasingMode = .multisampling2X
         sceneView.preferredFramesPerSecond = 60
         sceneView.isPlaying = true
         sceneView.rendersContinuously = true
@@ -36,7 +37,26 @@ final class GameController: UIViewController {
         hud.frame = view.bounds
         hud.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(hud)
-        newGame()
+        loading.frame=view.bounds
+        loading.autoresizingMask=[.flexibleWidth,.flexibleHeight]
+        loading.backgroundColor=UIColor(red:0.05,green:0.08,blue:0.08,alpha:1)
+        loading.textAlignment = .center
+        loading.numberOfLines=0
+        loading.textColor = .white
+        loading.font=UIFont.systemFont(ofSize:17,weight:.semibold)
+        loading.text="LÀNG VIỆT • CHIẾN TRƯỜNG\n\nĐang nạp mô hình và vật liệu HD…"
+        view.addSubview(loading)
+        hud.isHidden=true
+        RealArt.prepare { [weak self] error in
+            guard let self=self else{return}
+            if let error=error {
+                self.loading.text="Không thể nạp tài nguyên HD\n"+error
+                return
+            }
+            self.newGame()
+            self.loading.removeFromSuperview()
+            self.hud.isHidden=false
+        }
         display = CADisplayLink(target: self, selector: #selector(tick(_:)))
         display?.add(to: .main, forMode: .common)
         NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.willResignActiveNotification, object: nil)

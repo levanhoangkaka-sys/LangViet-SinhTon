@@ -1,9 +1,12 @@
-# LÀNG VIỆT: SINH TỒN | v0.1
+# Làng Việt: Chiến trường HD (0.2)
 
-Game sinh tồn 3D nguyên bản, Swift + UIKit + SceneKit, iOS 16+. Bản đồ làng Việt 160 x 160 m, 17 bot, 3 vũ khí hư cấu, vòng bo, nhặt đồ và HUD cảm ứng. Chơi ngoại tuyến.
+Experimental native iOS third-person survival game, independent from PUBG.
+320 x 320 m Vietnamese countryside; 24 combatants (23 offline AI);
+PBR texture maps, licensed rigged human meshes, animated locomotion,
+enterable houses, loot and a shrinking play area. ARM64, iOS 16+.
 
-## Build
-Chạy python3 scripts/prepare_assets.py để tạo icon và hiệu ứng âm thanh tạm bằng Python, sau đó mở LangViet.xcodeproj bằng Xcode. Workflow GitHub Actions tạo LangViet-unsigned.ipa. Bản IPA chưa ký cần được ký bằng chứng chỉ và provisioning profile hợp lệ trước khi cài đặt. Không cần thay đổi quyền riêng tư kho hoặc cài dependency bổ sung.
-
-## Kiểm thử
-Đây là prototype, chưa xác nhận chạy trên thiết bị iPhone. Tài nguyên nhị phân được tạo lại từ mã trong CI; chúng không giống byte-for-byte với ZIP ban đầu. Không sử dụng tài sản hay mã nguồn của PUBG.
+Run scripts/prepare_assets.py and scripts/prepare_real_art.py before Xcode.
+The workflow bundles the downloaded/generated assets and validates the IPA.
+This is a development build, not a finished AAA product. Real device
+performance, animations, collision and art quality require playtesting.
+Unsigned IPA requires valid signing before installation. See THIRD_PARTY.md.

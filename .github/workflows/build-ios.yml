@@ -1,4 +1,4 @@
-name: Build unsigned iOS package
+name: Build Lang Viet HD (iOS)
 on:
   workflow_dispatch:
   push:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - name: Verify macOS and Xcode runner
         run: |
@@ -18,8 +18,24 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            LangViet/Art
+            ~/.cache/ara3d
+            ~/Library/Caches/ara3d
+          key: langviet-real-art-v1
       - name: Prepare assets
-        run: python3 scripts/prepare_assets.py
+        run: |
+          python3 scripts/prepare_assets.py
+          python3 scripts/prepare_real_art.py
+          test -s LangViet/Art/hero.glb
+          test -s LangViet/Art/manifest.json
+      - name: Verify package resolution
+        run: xcodebuild -resolvePackageDependencies -project LangViet.xcodeproj -scheme LangViet
       - name: Compile iOS device app
         run: |
           set -o pipefail
@@ -28,12 +44,17 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/LangViet.app Payload/
-          zip -qr LangViet-unsigned.ipa Payload
-          unzip -t LangViet-unsigned.ipa
+          zip -qr LangViet-HD-v0.2-unsigned.ipa Payload
+          unzip -t LangViet-HD-v0.2-unsigned.ipa
+          test -s Payload/LangViet.app/Art/hero.glb
+          test -s Payload/LangViet.app/Art/bot_a.glb
+          test -s Payload/LangViet.app/Art/bot_b.glb
+          test -s Payload/LangViet.app/Art/manifest.json
+          du -sh Payload/LangViet.app LangViet-HD-v0.2-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: LangViet-unsigned
-          path: LangViet-unsigned.ipa
+          name: LangViet-HD-v0.2-unsigned
+          path: LangViet-HD-v0.2-unsigned.ipa
           retention-days: 7
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

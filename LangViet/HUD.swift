@@ -44,7 +44,7 @@ final class BattleHUD: UIView {
     override func draw(_ rect:CGRect) {
         guard let g=game,let ctx=UIGraphicsGetCurrentContext() else{return}; let w=bounds.width,h=bounds.height,c=CGPoint(x:w/2,y:h/2)
         if g.hurtFlash>0 { red.withAlphaComponent(CGFloat(g.hurtFlash)*0.75).setStroke(); let p=UIBezierPath(rect:bounds.insetBy(dx:3,dy:3)); p.lineWidth=14; p.stroke() }
-        panel(statusRect); text("Còn \(g.aliveCount)   |   Hạ gục \(g.kills)",statusRect.insetBy(dx:7,dy:5).offsetBy(dx:0,dy:-9),size:12,color:.white,weight:.heavy)
+        panel(statusRect); text("SỐNG \(g.aliveCount)  •  HẠ \(g.kills)",statusRect.insetBy(dx:7,dy:5).offsetBy(dx:0,dy:-9),size:12,color:.white,weight:.heavy)
         text("Bo \(g.zoneStage+1)  |  \(g.zoneCountdown)s",statusRect.offsetBy(dx:0,dy:10),size:10,color:g.outside ? red : blue,weight:.bold)
         let bearing=Int((g.yaw*180/Float.pi).truncatingRemainder(dividingBy:360)+360)%360
         text("\(bearing)\u{00b0}  \(bearing<45 || bearing>=315 ? "B" : bearing<135 ? "\u{0110}" : bearing<225 ? "N" : "T")",CGRect(x:w/2-60,y:statusRect.minY,width:120,height:22),size:12,color:.white,weight:.heavy)
@@ -52,9 +52,9 @@ final class BattleHUD: UIView {
         // Minimap contains only terrain, player heading and the safe zone.
         panel(radarRect,UIColor(red:0.09,green:0.15,blue:0.10,alpha:0.88),UIColor.white.withAlphaComponent(0.45),radius:9)
         ctx.saveGState(); UIBezierPath(roundedRect:radarRect.insetBy(dx:3,dy:3),cornerRadius:6).addClip()
-        let scale=radarRect.width/160; func map(_ p:P)->CGPoint { CGPoint(x:radarRect.midX+CGFloat(p.x)*scale,y:radarRect.midY+CGFloat(p.z)*scale) }
-        UIColor(white:0.7,alpha:0.35).setFill(); let road1=map(P(x:-80,z:4)); UIRectFill(CGRect(x:road1.x,y:road1.y,width:radarRect.width,height:6*scale)); let road2=map(P(x:-6,z:-80)); UIRectFill(CGRect(x:road2.x,y:road2.y,width:6*scale,height:radarRect.height))
-        UIColor(red:0.26,green:0.53,blue:0.56,alpha:0.8).setFill(); let rv=map(P(x:58,z:-80)); UIRectFill(CGRect(x:rv.x,y:rv.y,width:13*scale,height:radarRect.height))
+        let scale=radarRect.width/320; func map(_ p:P)->CGPoint { CGPoint(x:radarRect.midX+CGFloat(p.x)*scale,y:radarRect.midY+CGFloat(p.z)*scale) }
+        UIColor(white:0.7,alpha:0.35).setFill(); let road1=map(P(x:-160,z:4)); UIRectFill(CGRect(x:road1.x,y:road1.y,width:radarRect.width,height:6*scale)); let road2=map(P(x:-6,z:-160)); UIRectFill(CGRect(x:road2.x,y:road2.y,width:6*scale,height:radarRect.height))
+        UIColor(red:0.26,green:0.53,blue:0.56,alpha:0.8).setFill(); let rv=map(P(x:58,z:-160)); UIRectFill(CGRect(x:rv.x,y:rv.y,width:13*scale,height:radarRect.height))
         for o in g.obstacles where o.half.x>1 && o.half.z>1 && o.height>1 { let p=map(o.center); UIColor(white:0.75,alpha:0.55).setFill(); UIRectFill(CGRect(x:p.x-CGFloat(o.half.x)*scale,y:p.y-CGFloat(o.half.z)*scale,width:CGFloat(o.half.x*2)*scale,height:CGFloat(o.half.z*2)*scale)) }
         let z=map(g.zoneCenter),zr=CGFloat(g.zoneRadius)*scale; let circle=UIBezierPath(ovalIn:CGRect(x:z.x-zr,y:z.y-zr,width:2*zr,height:2*zr)); blue.setStroke(); circle.lineWidth=1.6; circle.stroke()
         let p=map(g.player.p); let a=CGFloat(g.yaw); let triangle=UIBezierPath(); triangle.move(to:CGPoint(x:p.x+sin(a)*7,y:p.y-cos(a)*7)); triangle.addLine(to:CGPoint(x:p.x+sin(a+2.45)*5,y:p.y-cos(a+2.45)*5)); triangle.addLine(to:CGPoint(x:p.x+sin(a-2.45)*5,y:p.y-cos(a-2.45)*5)); triangle.close(); gold.setFill(); triangle.fill(); ctx.restoreGState()
@@ -63,7 +63,7 @@ final class BattleHUD: UIView {
         panel(weaponRect); text("\(g.gun.name)     \(g.magazines[g.weapon]) / \(g.reserves[g.weapon])",weaponRect.offsetBy(dx:0,dy:-5),size:13,color:gold,weight:.heavy); text("CHẠM ĐỂ ĐỔI SÚNG",weaponRect.offsetBy(dx:0,dy:11),size:8,color:UIColor.white.withAlphaComponent(0.72))
         panel(healthRect,UIColor.black.withAlphaComponent(0.7),.clear,radius:4); let hp=CGRect(x:healthRect.minX,y:healthRect.minY,width:healthRect.width*CGFloat(g.player.hp/100),height:healthRect.height); UIBezierPath(roundedRect:hp,cornerRadius:3).fill(with:g.player.hp>35 ? UIColor(red:0.36,green:0.87,blue:0.48,alpha:1):red)
         UIColor.white.withAlphaComponent(0.15).setFill(); UIRectFill(healthRect.offsetBy(dx:0,dy:-5).insetBy(dx:0,dy:3)); let stamina=CGRect(x:healthRect.minX,y:healthRect.minY-3,width:healthRect.width*CGFloat(g.stamina/100),height:2); gold.setFill(); UIRectFill(stamina)
-        let cc=g.hitFlash>0 ? red : UIColor.white.withAlphaComponent(0.86); let gap:CGFloat=g.aimingCrosshair(aiming); line(CGPoint(x:c.x-gap-8,y:c.y),CGPoint(x:c.x-gap,y:c.y),cc); line(CGPoint(x:c.x+gap,y:c.y),CGPoint(x:c.x+gap+8,y:c.y),cc); line(CGPoint(x:c.x,y:c.y-gap-8),CGPoint(x:c.x,y:c.y-gap),cc); line(CGPoint(x:c.x,y:c.y+gap),CGPoint(x:c.x,y:c.y+gap+8),cc); dot(c,1.4,cc)
+        let cc=g.hitFlash>0 ? red : UIColor.white.withAlphaComponent(0.86); let gap:CGFloat=g.aimingCrosshair(aiming)+CGFloat(g.recoil*24); line(CGPoint(x:c.x-gap-8,y:c.y),CGPoint(x:c.x-gap,y:c.y),cc); line(CGPoint(x:c.x+gap,y:c.y),CGPoint(x:c.x+gap+8,y:c.y),cc); line(CGPoint(x:c.x,y:c.y-gap-8),CGPoint(x:c.x,y:c.y-gap),cc); line(CGPoint(x:c.x,y:c.y+gap),CGPoint(x:c.x,y:c.y+gap+8),cc); dot(c,1.4,cc)
         if g.reloadTimer>0 { text("ĐANG NẠP ĐẠN",CGRect(x:w/2-70,y:c.y+27,width:140,height:20),size:11,color:gold) }
         if let outcome=outcome { UIColor.black.withAlphaComponent(0.70).setFill(); UIRectFill(bounds); panel(CGRect(x:w/2-160,y:h/2-85,width:320,height:190),UIColor(white:0.08,alpha:0.97),gold,radius:15); text(outcome,CGRect(x:w/2-155,y:h/2-70,width:310,height:45),size:25,color:outcome=="CHIẾN THẮNG!" ? gold : red,weight:.black); text("Hạ gục: \(g.kills)    |    Thời gian: \(Int(g.elapsed))s",CGRect(x:w/2-140,y:h/2-12,width:280,height:30),size:13); panel(restartRect,red,.clear); text("CHƠI LẠI",restartRect,size:15,weight:.heavy) }
     }

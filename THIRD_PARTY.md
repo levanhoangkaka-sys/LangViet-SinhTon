@@ -1,0 +1,5 @@
+# Third-party art and libraries
+* Environment textures and sky: [Poly Haven](https://polyhaven.com/), CC0 1.0. Powered by Poly Haven. Asset IDs are recorded in scripts/prepare_real_art.py.
+* Characters: [Ara 3D Gen](https://github.com/olatunde85/3d-gen), version 0.28.0, MIT generator; MakeHuman CC0 character data. Motion data from the CMU Graphics Lab Motion Capture Database, funded by NSF EIA-0196217. The database permits use in commercial products but not standalone resale of its motion data. Generated character models are used as part of this game.
+* [GLTFKit2](https://github.com/warrenm/GLTFKit2), v0.5.15: MIT (Warren Moore). License and dependency notices are included via the release framework and the CI asset preparation.
+No PUBG assets, proprietary game code, logos, or brand identity are included. 
