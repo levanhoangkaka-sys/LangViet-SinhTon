@@ -52,11 +52,31 @@ def fetch_file(entry,target):
     tmp=target.with_suffix(target.suffix+".part")
     tmp.write_bytes(data); tmp.replace(target)
     print(target.name,len(data),flush=True)
+def select_map(data, asset, aliases):
+    lookup={str(k).casefold():v for k,v in data.items()}
+    for alias in aliases:
+        channel=lookup.get(alias.casefold())
+        if not isinstance(channel,dict):
+            continue
+        for resolution in ("2k","4k","8k"):
+            entry=channel.get(resolution,{})
+            if not isinstance(entry,dict):
+                continue
+            for fmt in ("jpg","jpeg"):
+                file=entry.get(fmt)
+                if isinstance(file,dict) and file.get("url"):
+                    return file
+    raise ValueError(f"{asset}: no suitable 2K+ JPEG for {aliases}; API keys: {sorted(data)}")
 def texture(item):
     name,asset=item
     d=metadata(asset)
-    for dest,source in [("diff","diff"),("nor","nor_gl"),("rough","rough")]:
-        fetch_file(d[source]["2k"]["jpg"],ART/(name+"_"+dest+".jpg"))
+    print(f"Poly Haven {name}: {asset}, available maps={sorted(d)}",flush=True)
+    channels=[("diff",("Diffuse","diff","Albedo","BaseColor")),
+              ("nor",("nor_gl","NormalGL")),
+              ("rough",("Rough","rough","Roughness"))]
+    for dest,aliases in channels:
+        entry=select_map(d,asset,aliases)
+        fetch_file(entry,ART/(name+"_"+dest+".jpg"))
 def character(name,detail,gender,seed,muscle):
     target=ART/(name+".glb")
     if target.exists() and target.stat().st_size>100000: return
