@@ -8,16 +8,22 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
+      - name: Verify macOS and Xcode runner
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcodebuild -showsdks
       - uses: actions/checkout@v4
       - name: Prepare assets
         run: python3 scripts/prepare_assets.py
       - name: Compile iOS device app
         run: |
           set -o pipefail
-          xcodebuild -project LangViet.xcodeproj -scheme LangViet -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
+          xcodebuild -project LangViet.xcodeproj -scheme LangViet -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload
