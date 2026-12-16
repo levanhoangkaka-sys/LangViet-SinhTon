@@ -1,0 +1,27 @@
+name: Inspect remaining asset formats
+on:
+  push:
+    branches: [assets-collection-20261216]
+    paths: ['.github/workflows/assets-format-probe.yml']
+permissions: {contents: read}
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import re,json,urllib.request
+          def get(u):return urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'LangVietAssets/1.0'}),timeout=35).read().decode()
+          u='https://vinish.dev/free-3d-models/ammo-scopes-and-attachments'
+          s=get(u)
+          print('VINISH_GLB',re.findall(r'.{0,120}(?:\\.glb|data-model|modelUrl|\\.json|rifle-scope).{0,160}',s)[:35])
+          print('VINISH_SCRIPTS',re.findall(r'<script[^>]+src=["\']([^"\']+)',s))
+          j=json.loads(get('https://tevy.dev/models.json'))
+          print('KITS',[(m['slug'],m['dimensions'],m.get('parts')) for m in j['models'] if re.search(r'^(?:nordic-house|plaster|brick|road-|wooden-table|dining-table|sofa|service-pistol|furnished|apartment-room)',m['slug']) and not m.get('deprecated')])
+          for slug in ['the-free-firearm-sound-library','racing-car-engine-sound-loops','forest-ambience','rain-and-thunder']:
+              try:
+                  s=get('https://opengameart.org/content/'+slug)
+                  print('OGA',slug,re.findall(r'.{0,80}(?:field-art-licenses|field-name-field-art-licenses|field-label|publicdomain/zero|creativecommons.org/licenses).{0,300}',s)[:10])
+              except Exception as e:print('OGA_FAIL',slug,str(e))
+          PY
