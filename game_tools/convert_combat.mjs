@@ -94,7 +94,7 @@ for(const spec of specs){
  for(let i=0;i<positions.length;i+=3){
   let [x,y,z]=positions.slice(i,i+3);
   if(spec.type==='weapon'){positions[i]=-(x-cx)*scale;positions[i+1]=(y-gripY)*scale;positions[i+2]=-(z-gripZ)*scale;normals[i]*=-1;normals[i+2]*=-1;tangents[(i/3)*4]*=-1;tangents[(i/3)*4+2]*=-1;}
-  else if(spec.type==='scope'){positions[i]=-(z-cz);positions[i+1]=y-min[1];positions[i+2]=-(x-cx);const nx=normals[i],tx=tangents[(i/3)*4];normals[i]=-normals[i+2];normals[i+2]=-nx;tangents[(i/3)*4]=-tangents[(i/3)*4+2];tangents[(i/3)*4+2]=-tx;tangents[(i/3)*4+3]*=-1;}
+  else if(spec.type==='scope'){positions[i]=z-cz;positions[i+1]=y-min[1];positions[i+2]=-(x-cx);const nx=normals[i],tx=tangents[(i/3)*4];normals[i]=normals[i+2];normals[i+2]=-nx;tangents[(i/3)*4]=tangents[(i/3)*4+2];tangents[(i/3)*4+2]=-tx;}
   else {positions[i]=x-cx;positions[i+1]=y-min[1];positions[i+2]=z-cz;}
  }
  const vertexData=[];
@@ -109,10 +109,15 @@ for(const spec of specs){
    const source=join(scratch,token+'.ktx2'),target=join(scratch,token+'.png');writeFileSync(source,bytes);
    execFileSync('ktx',['extract',source,target],{stdio:['ignore','pipe','pipe']});bytes=readFileSync(target);
   }
-  let pipeline=sharp(bytes).resize({width:1024,height:1024,fit:'inside',withoutEnlargement:true});
-  if(channel!==undefined)pipeline=pipeline.extractChannel(channel);
-  // Keep every native texture in RGBA. Data maps are also uploaded explicitly linear by RealArt.
-  const data=await pipeline.toColourspace('srgb').ensureAlpha().png({compressionLevel:9}).toBuffer();
+  const raw=await sharp(bytes).resize({width:1024,height:1024,fit:'inside',withoutEnlargement:true}).raw({depth:'uchar'}).toBuffer({resolveWithObject:true});
+  // Copy numeric data channels explicitly; never gamma-convert roughness or normal values.
+  const rgba=Buffer.alloc(raw.info.width*raw.info.height*4);
+  for(let pixel=0;pixel<raw.info.width*raw.info.height;pixel++){
+   const at=pixel*raw.info.channels,to=pixel*4;
+   if(channel!==undefined){const v=raw.data[at+Math.min(channel,raw.info.channels-1)];rgba[to]=v;rgba[to+1]=v;rgba[to+2]=v;rgba[to+3]=255;}
+   else{const gray=raw.info.channels<3;rgba[to]=raw.data[at];rgba[to+1]=raw.data[at+(gray?0:1)];rgba[to+2]=raw.data[at+(gray?0:2)];rgba[to+3]=raw.info.channels===2?raw.data[at+1]:raw.info.channels===4?raw.data[at+3]:255;}
+  }
+  const data=await sharp(rgba,{raw:{width:raw.info.width,height:raw.info.height,channels:4}}).png({compressionLevel:9}).toBuffer();
   const filename='tex_'+token+'.png';write(join(folder,filename),data);textureCache.set(token,filename);return filename;
  }
  const mats=[];
