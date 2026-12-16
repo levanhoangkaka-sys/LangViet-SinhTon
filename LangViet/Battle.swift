@@ -31,6 +31,14 @@ func place(_ n: SCNNode,_ parent: SCNNode,_ x: Float,_ y: Float,_ z: Float) { n.
 
 struct Obstacle {
     let center: P; let half: P; let height: Float
+    // Relative to WorldHeight at center. Suspended walls/windows have a nonzero base.
+    var baseY:Float=0
+    func ray3D(_ origin:SIMD3<Float>,_ direction:SIMD3<Float>,_ limit:Float)->Float? {
+        let ground=WorldHeight.at(center)+baseY
+        return rayBox(origin,direction,
+            SIMD3<Float>(center.x-half.x,ground,center.z-half.z),
+            SIMD3<Float>(center.x+half.x,ground+height,center.z+half.z),limit)
+    }
     func contains(_ p: P,_ r: Float) -> Bool { abs(p.x-center.x)<half.x+r && abs(p.z-center.z)<half.z+r }
     func ray(_ origin: P,_ dir: P,_ maxD: Float) -> Float? {
         var near: Float = 0; var far = maxD
@@ -41,6 +49,36 @@ struct Obstacle {
     }
 }
 
+private func rayBox(_ origin:SIMD3<Float>,_ direction:SIMD3<Float>,_ low:SIMD3<Float>,_ high:SIMD3<Float>,_ limit:Float)->Float? {
+    var near:Float=0,far=limit
+    for axis in 0..<3 {
+        let o=origin[axis],d=direction[axis]
+        if abs(d)<0.00001 {if o<low[axis] || o>high[axis] {return nil}}
+        else {
+            let a=(low[axis]-o)/d,b=(high[axis]-o)/d
+            near=max(near,min(a,b));far=min(far,max(a,b))
+            if near>far {return nil}
+        }
+    }
+    return near<=limit ? near:nil
+}
+private func raySphere(_ origin:SIMD3<Float>,_ direction:SIMD3<Float>,_ center:SIMD3<Float>,_ radius:Float,_ limit:Float)->Float? {
+    let offset=origin-center,b=simd_dot(offset,direction)
+    let discriminant=b*b-simd_dot(offset,offset)+radius*radius
+    guard discriminant>=0 else{return nil}
+    let root=sqrt(discriminant),near = -b-root,far = -b+root
+    let distance=near>=0 ? near:far>=0 ? 0:-1
+    return distance>=0 && distance<=limit ? distance:nil
+}
+
+enum FighterStance:Equatable {
+    case standing,crouching,prone
+    var label:String {switch self {case .standing:return "ĐỨNG";case .crouching:return "NGỒI";case .prone:return "NẰM"}}
+    var height:Float {switch self {case .standing:return 1.78;case .crouching:return 1.22;case .prone:return 0.48}}
+    var eye:Float {switch self {case .standing:return 1.56;case .crouching:return 1.04;case .prone:return 0.39}}
+    var muzzle:Float {switch self {case .standing:return 1.31;case .crouching:return 0.91;case .prone:return 0.38}}
+}
+
 final class Fighter {
     let node=SCNNode(); let torso=SCNNode(); let leftLeg=SCNNode(); let rightLeg=SCNNode(); let leftArm=SCNNode(); let rightArm=SCNNode()
     let name: String
@@ -48,6 +86,30 @@ final class Fighter {
     private let proxy=SCNNode()
     private let held=SCNNode()
     var armor:Float=0; var helmet:Float=0
+    var stance:FighterStance = .standing
+    var verticalOffset:Float=0
+    private var poseTilt:Float=0,poseScale:Float=1,poseLift:Float=0
+    var forward:P {P(x:sin(yaw),z:-cos(yaw))}
+    var headCenter:SIMD3<Float> {
+        let p=stance == .prone ? self.p+forward*1.44:self.p
+        return SIMD3<Float>(p.x,WorldHeight.at(self.p)+verticalOffset+stance.height-0.16,p.z)
+    }
+    func rayHit(_ origin:SIMD3<Float>,_ direction:SIMD3<Float>,_ limit:Float)->(distance:Float,headshot:Bool)? {
+        let base=WorldHeight.at(p)+verticalOffset
+        var center=p
+        var half=P(x:0.25,z:0.23)
+        if stance == .prone {
+            center=p+forward*0.70
+            half=P(x:abs(forward.x)*0.63+abs(forward.z)*0.24,z:abs(forward.z)*0.63+abs(forward.x)*0.24)
+        }
+        let body=rayBox(origin,direction,
+            SIMD3<Float>(center.x-half.x,base+0.14,center.z-half.z),
+            SIMD3<Float>(center.x+half.x,base+max(0.32,stance.height-0.31),center.z+half.z),limit)
+        let head=raySphere(origin,direction,headCenter,0.18,limit)
+        if let h=head,h<(body ?? (limit+1)) {return (h,true)}
+        if let b=body {return (b,false)}
+        return nil
+    }
     var botWeapon:Int?; var botAmmo=0; var lootThink:Float=0
     let modelKey:String
     var hasHDVisual:Bool { visual != nil }
@@ -119,8 +181,14 @@ final class Fighter {
         rightArm.eulerAngles.x=index==nil ? 0.08 : 0.95
     }
     func animate(dt: Float,speed: Float) {
-        node.position=vec(p); node.eulerAngles.y = -yaw
-        if let actor=visual { actor.update(dt:dt,speed:speed,aim:true); return }
+        let blend=min(1,max(0,dt)*16)
+        poseTilt=lerp(poseTilt,stance == .prone ? -.pi/2:0,blend)
+        poseScale=lerp(poseScale,stance == .crouching ? 0.69:1,blend)
+        poseLift=lerp(poseLift,stance == .prone ? 0.25:0,blend)
+        node.position=vec(p,verticalOffset+poseLift)
+        node.eulerAngles=SCNVector3(poseTilt,-yaw,0);node.scale=SCNVector3(1,poseScale,1)
+        // Pose fallback until dedicated crouch/crawl clips are baked. Gameplay height is independent.
+        if let actor=visual {actor.update(dt:dt,speed:stance == .prone ? 0:speed,aim:true);return}
         phase += dt * (4+speed*1.7)
         let a: Float = speed>0.2 ? min(0.72,speed*0.115) : 0
         leftLeg.eulerAngles.x=sin(phase)*a; rightLeg.eulerAngles.x = -sin(phase)*a
@@ -138,12 +206,12 @@ struct Gun {
 }
 enum Arsenal {
     static let guns=[
-        Gun(name:"VT-31",category:"Súng trường",ammo:0,capacity:30,damage:26,interval:0.125,range:65,spread:0.024),
-        Gun(name:"SM-9",category:"Tiểu liên",ammo:1,capacity:35,damage:17,interval:0.085,range:36,spread:0.035),
-        Gun(name:"DX-7",category:"Bắn tỉa",ammo:2,capacity:5,damage:72,interval:0.85,range:105,spread:0.008),
-        Gun(name:"SG-12",category:"Shotgun",ammo:3,capacity:5,damage:65,interval:0.65,range:19,spread:0.075),
-        Gun(name:"P-06",category:"Súng ngắn",ammo:1,capacity:12,damage:20,interval:0.28,range:26,spread:0.045),
-        Gun(name:"MR-18",category:"Bán tự động",ammo:0,capacity:15,damage:40,interval:0.31,range:86,spread:0.015)
+        Gun(name:"VT-31",category:"Súng trường",ammo:0,capacity:30,damage:26,interval:0.125,range:160,spread:0.021),
+        Gun(name:"SM-9",category:"Tiểu liên",ammo:1,capacity:35,damage:17,interval:0.085,range:85,spread:0.031),
+        Gun(name:"DX-7",category:"Bắn tỉa",ammo:2,capacity:5,damage:72,interval:0.85,range:300,spread:0.004),
+        Gun(name:"SG-12",category:"Shotgun",ammo:3,capacity:5,damage:65,interval:0.65,range:38,spread:0.075),
+        Gun(name:"P-06",category:"Súng ngắn",ammo:1,capacity:12,damage:20,interval:0.28,range:60,spread:0.036),
+        Gun(name:"MR-18",category:"Bán tự động",ammo:0,capacity:15,damage:40,interval:0.31,range:220,spread:0.010)
     ]
     static let ammoNames=["Đạn trường","Đạn nhẹ","Đạn tỉa","Đạn shotgun"]
     static let empty=Gun(name:"TAY KHÔNG",category:"Chưa có vũ khí",ammo:0,capacity:0,damage:0,interval:1,range:0,spread:0)
@@ -221,11 +289,68 @@ final class Battle {
     let player:Fighter
     let mode:LocalMatchMode
     var bots=[Fighter](); var obstacles=[Obstacle](); var rooms=[Obstacle](); var loot=[Loot]()
+    var doors=[WorldDoor]()
     let worldHalf:Float=384
     let streamedWorld=StreamedWorld()
     var scenery=[SCNNode]()
     private var sceneryTimer:Float=0
     var recoil:Float=0
+    private(set) var shoulderRight=true
+    private var shoulderBlend:Float=1
+    private var jumpHeight:Float=0,jumpVelocity:Float=0,jumpCooldown:Float=0,jumpWorldY:Float=0
+    private let healDuration:Float=3.5
+    private var healRemaining:Float=0
+    private var healStart=P.zero
+    private var movementSpeed:Float=0
+    private var aimingLastFrame=false,triggerWasHeld=false
+    private(set) var lastHitHeadshot=false
+    var stanceLabel:String {player.stance.label}
+    var isAirborne:Bool {jumpHeight>0.001 || jumpVelocity>0}
+    var isHealing:Bool {healRemaining>0}
+    var healingProgress:Float {isHealing ? clamp(1-healRemaining/healDuration,0,1):0}
+    var fireModeLabel:String {weapon.map{[0,1].contains($0) ? "TỰ ĐỘNG":"TỪNG VIÊN"} ?? "TAY KHÔNG"}
+    func toggleCrouch() {changeStance(player.stance == .crouching ? .standing:.crouching)}
+    func toggleProne() {changeStance(player.stance == .prone ? .standing:.prone)}
+    private func changeStance(_ next:FighterStance) {
+        guard result==nil,player.alive,!isAirborne else{return}
+        if next == .standing && blocked(player.p,0.40,feet:WorldHeight.at(player.p),height:next.height) {
+            show("Không đủ khoảng trống để đứng");return
+        }
+        player.stance=next
+    }
+    func switchShoulder() {guard result==nil else{return};shoulderRight.toggle()}
+    func jump() {
+        guard result==nil,player.alive,!isAirborne,jumpCooldown<=0,stamina>=10 else{return}
+        if player.stance == .prone {changeStance(.standing);return}
+        if player.stance != .standing {changeStance(.standing)}
+        guard player.stance == .standing else{return}
+        cancelHealing(false);reloadTimer=0
+        jumpVelocity=5.7;jumpHeight=0.005;jumpWorldY=WorldHeight.at(player.p)+jumpHeight;stamina-=10;jumpCooldown=0.72
+    }
+    private func updateJump(_ dt:Float) {
+        jumpCooldown=max(0,jumpCooldown-dt)
+        if isAirborne {
+            jumpVelocity-=18.0*dt
+            jumpWorldY+=jumpVelocity*dt
+            jumpHeight=jumpWorldY-WorldHeight.at(player.p)
+            if jumpHeight<=0 {jumpHeight=0;jumpVelocity=0;jumpWorldY=WorldHeight.at(player.p)}
+        } else {jumpWorldY=WorldHeight.at(player.p)}
+        player.verticalOffset=jumpHeight
+    }
+    private func cancelHealing(_ inform:Bool=true) {
+        guard isHealing else{return}
+        healRemaining=0
+        if inform {show("Đã hủy hồi máu")}
+    }
+    private func updateHealing(_ dt:Float,moving:Bool,firing:Bool) {
+        guard isHealing else{return}
+        if moving || firing || isAirborne || (player.p-healStart).length>0.25 {cancelHealing();return}
+        healRemaining=max(0,healRemaining-dt)
+        if healRemaining<=0 {
+            guard meds>0,player.alive else{return}
+            meds-=1;player.hp=min(100,player.hp+40);show("Đã hồi máu +40")
+        }
+    }
     private var hdRefresh:Float=0.5
     let guns=Arsenal.guns
     var weapon:Int?;var ownedWeapons=[Int]()
@@ -305,17 +430,54 @@ final class Battle {
         for l in loot {l.node.isHidden=(l.p-player.p).length>80}
     }
     func obstacle(_ p:P,_ w:Float,_ l:Float,_ h:Float) { obstacles.append(Obstacle(center:p,half:P(x:w/2,z:l/2),height:h)) }
-    func blocked(_ p:P,_ r:Float=0.43) -> Bool { abs(p.x)>379 || abs(p.z)>379 || obstacles.contains{$0.contains(p,r)} }
+    func blocked(_ p:P,_ r:Float=0.43) -> Bool {
+        blocked(p,r,feet:WorldHeight.at(p),height:1.78)
+    }
+    private func blocked(_ p:P,_ radius:Float,feet:Float,height:Float)->Bool {
+        if abs(p.x)>379 || abs(p.z)>379 {return true}
+        func intersects(_ o:Obstacle)->Bool {
+            let bottom=WorldHeight.at(o.center)+o.baseY
+            return bottom+o.height>feet+0.10 && bottom<feet+height && o.contains(p,radius)
+        }
+        return obstacles.contains(where:intersects) || doors.contains{door in
+            guard door.blocks(p,radius),let o=door.collider else{return false}
+            return intersects(o)
+        }
+    }
     func spawn(minDistance:Float) -> P {
         for _ in 0..<300 { let p=P(x:random(-335,335),z:random(-335,335)); if !blocked(p,1) && (p-player.p).length>minDistance && (p-zoneCenter).length<zoneRadius-5 && !bots.contains(where:{($0.p-p).length<3}) { return p } }; return P(x:0,z:0)
     }
     func move(_ a:Fighter,_ delta:P) {
-        var p=a.p; let px=P(x:p.x+delta.x,z:p.z); if !blocked(px) && abs(WorldHeight.at(px)-WorldHeight.at(p))<0.6 { p=px }
-        let pz=P(x:p.x,z:p.z+delta.z); if !blocked(pz) && abs(WorldHeight.at(pz)-WorldHeight.at(p))<0.6 { p=pz }; a.p=p
+        var p=a.p
+        let originalGround=WorldHeight.at(p)
+        func clear(_ target:P)->Bool {
+            let feet=WorldHeight.at(p)+a.verticalOffset
+            guard !blocked(target,0.40,feet:feet,height:a.stance.height),
+                  WorldHeight.at(target)-WorldHeight.at(p)<max(0.6,a.verticalOffset+0.25) else{return false}
+            if a.stance == .prone {
+                return !blocked(target+a.forward*0.85,0.30,feet:feet,height:a.stance.height)
+            }
+            return true
+        }
+        let px=P(x:p.x+delta.x,z:p.z);if clear(px) {p=px}
+        let pz=P(x:p.x,z:p.z+delta.z);if clear(pz) {p=pz}
+        a.p=p
+        if a === player,!isAirborne,originalGround-WorldHeight.at(p)>0.35 {
+            jumpWorldY=originalGround;jumpHeight=originalGround-WorldHeight.at(p);jumpVelocity=0
+            player.verticalOffset=jumpHeight
+        }
     }
-    func look(dx:CGFloat,dy:CGFloat) { guard result==nil else{return}; yaw+=Float(dx)*0.007; pitch=clamp(pitch-Float(dy)*0.003,-0.28,0.46) }
+    func look(dx:CGFloat,dy:CGFloat) {
+        guard result==nil else{return}
+        let sensitivity:Float=aimingLastFrame ? 0.0033:0.0060
+        yaw+=Float(dx)*sensitivity
+        pitch=clamp(pitch-Float(dy)*sensitivity*0.65,-0.92,0.88)
+    }
     func show(_ s:String) { notice=s; noticeTimer=2.4 }
-    func equip(_ index:Int) {weapon=index;reloadTimer=0;fireTimer=0.15;player.equip(index)}
+    func equip(_ index:Int) {
+        guard result==nil,guns.indices.contains(index),ownedWeapons.contains(index) else{return}
+        cancelHealing(false);weapon=index;reloadTimer=0;fireTimer=0.15;player.equip(index)
+    }
     func switchWeapon() {
         guard result==nil,let current=weapon,!ownedWeapons.isEmpty else{return}
         let slot=ownedWeapons.firstIndex(of:current) ?? 0
@@ -323,7 +485,9 @@ final class Battle {
     }
     func reload() {
         guard result==nil,let w=weapon,reloadTimer<=0,magazines[w]<gun.capacity,reserves[guns[w].ammo]>0 else{return}
-        reloadTimer=1.55;player.reloadAnimation();GameAudio.shared.play("reload");show("Đang nạp đạn")
+        cancelHealing(false)
+        reloadTimer=w==2 ? 2.30:w==3 ? 2.10:w==4 ? 1.35:1.85
+        player.reloadAnimation();GameAudio.shared.play("reload");show("Đang nạp đạn")
     }
     func removeLoot(_ item:Loot) {
         guard let i=loot.firstIndex(where:{$0 === item}) else{return}
@@ -356,7 +520,13 @@ final class Battle {
         }
         removeLoot(item);GameAudio.shared.play("pickup");show("Đã nhặt "+Arsenal.label(k))
     }
-    func heal() { guard result==nil,meds>0,player.hp<100 else{return}; meds-=1; player.hp=min(100,player.hp+40); show("Đã hồi máu +40") }
+    func heal() {
+        guard result==nil,player.alive else{return}
+        if isHealing {cancelHealing();return}
+        guard meds>0,player.hp<100,!isAirborne else{return}
+        reloadTimer=0;healStart=player.p;healRemaining=healDuration
+        show("Đang hồi máu • Di chuyển để hủy")
+    }
     func addLoot(_ p:P,kind:Int,amount:Int=0) { let l=Loot(p:p,kind:kind,amount:amount);world.addChildNode(l.node);loot.append(l) }
     func lootHouse(_ p:P,variant:Int) {
         let w=abs(variant)%guns.count
@@ -364,19 +534,27 @@ final class Battle {
         addLoot(p+P(x:-0.6,z:0.6),kind:[1,8,9,10][abs(variant)%4])
     }
     func visibleDistance(_ origin:P,_ dir:P,_ limit:Float) -> Float {
-        var d=limit; for o in obstacles where o.height>0.85 { if let v=o.ray(origin,dir,d) { d=min(d,v) } }; return d
+        var d=limit
+        for o in obstacles where o.baseY+o.height>0.85 {if let v=o.ray(origin,dir,d) {d=min(d,v)}}
+        for door in doors {if let o=door.collider,let v=o.ray(origin,dir,d) {d=min(d,v)}}
+        return d
     }
     func trace(from:SCNVector3,to:SCNVector3,color:UIColor) {
         let a=SIMD3<Float>(from.x,from.y,from.z),b=SIMD3<Float>(to.x,to.y,to.z),v=b-a; let len=simd_length(v); guard len>0.05 else{return}
-        let g=SCNCylinder(radius:0.023,height:CGFloat(len)); g.radialSegmentCount=5; let m=solid(color,emission:color); g.materials=[m]; let n=SCNNode(geometry:g); n.simdPosition=(a+b)*0.5; n.simdOrientation=simd_quatf(from:SIMD3<Float>(0,1,0),to:simd_normalize(v)); world.addChildNode(n); n.runAction(.sequence([.fadeOut(duration:0.09),.removeFromParentNode()]))
+        let g=SCNCylinder(radius:0.008,height:CGFloat(len)); g.radialSegmentCount=5; let m=solid(color,emission:color); g.materials=[m]; let n=SCNNode(geometry:g); n.simdPosition=(a+b)*0.5; n.simdOrientation=simd_quatf(from:SIMD3<Float>(0,1,0),to:simd_normalize(v)); world.addChildNode(n); n.runAction(.sequence([.fadeOut(duration:0.09),.removeFromParentNode()]))
     }
-    func hit(_ target:Fighter,damage:Float,byPlayer:Bool) {
-        guard target.alive else{return}; var remaining=damage
-        if target.armor>0 {let absorbed=min(target.armor,remaining*0.35);target.armor-=absorbed;remaining-=absorbed}
-        if target.helmet>0 {let absorbed=min(target.helmet,remaining*0.10);target.helmet-=absorbed;remaining-=absorbed}
+    func hit(_ target:Fighter,damage:Float,byPlayer:Bool,headshot:Bool=false) {
+        guard target.alive,damage>0 else{return}
+        var remaining=damage*(headshot ? 2.15:1)
+        if headshot {
+            let absorbed=min(target.helmet,remaining*0.55);target.helmet-=absorbed;remaining-=absorbed
+        } else {
+            let absorbed=min(target.armor,remaining*0.35);target.armor-=absorbed;remaining-=absorbed
+        }
         target.hp=max(0,target.hp-remaining)
-        if target === player { hurtFlash=0.36 }
-        if byPlayer { hitFlash=0.22; GameAudio.shared.play("hit") }
+        if target === player {cancelHealing(false);hurtFlash=0.36}
+        if byPlayer {lastHitHeadshot=headshot;hitFlash=0.22;GameAudio.shared.play("hit")}
+
         if !target.alive {
             if target === player { result="BẠN ĐÃ BỊ LOẠI"; return }
             target.fall();addLoot(target.p,kind:1)
@@ -384,52 +562,161 @@ final class Battle {
             if byPlayer { kills+=1; show("Hạ gục \(target.name) +1") }
         }
     }
-    func fire(aim:Bool) {
-        guard fireTimer<=0,reloadTimer<=0 else{return}
-        guard let w=weapon else{show("Hãy tìm và nhặt súng trước");fireTimer=0.6;return}
-        if magazines[w]==0 {reload();if ammoReserve==0 {show("Hết đạn");fireTimer=0.35};return}
-        magazines[w]-=1;fireTimer=gun.interval;player.fireAnimation();GameAudio.shared.play("shot")
-        recoil=min(0.15,recoil+(weapon==2 ? 0.075 : 0.035)*(aim ? 0.65 : 1.0))
-        let muzzle=SCNNode(); let flash=SCNSphere(radius:0.085)
-        flash.segmentCount=8; flash.materials=[solid(rgb(1,0.65,0.12),emission:rgb(1,0.8,0.25))]
-        muzzle.geometry=flash
-        let forwardFlash=P(x:sin(yaw),z:-cos(yaw))
-        muzzle.position=vec(player.p+forwardFlash*0.95,1.34)
-        world.addChildNode(muzzle); muzzle.runAction(.sequence([.wait(duration:0.035),.removeFromParentNode()]))
-        let spread=gun.spread*(aim ? 0.45 : 1.0)
-        let forward=P(x:sin(yaw),z:-cos(yaw))
-        let cameraP=P(x:camera.position.x,z:camera.position.z)
-        let viewTarget=player.p+forward*14
-        let viewDir=(viewTarget-cameraP).normalized
-        let shotYaw=viewDir.yaw+random(-spread,spread)
-        let dir=P(x:sin(shotYaw),z:-cos(shotYaw))
-        let origin=player.p+forward*0.45
-        let verticalSlope=(WorldHeight.at(viewTarget)+1.42+pitch*5-camera.position.y)/max(1,(viewTarget-cameraP).length)
-        var maxD=gun.range; var target:Fighter?
+    // Analytic 3D cover checks keep bullets and the camera on the same collision model.
+    private func worldRayDistance(_ origin:SIMD3<Float>,_ direction:SIMD3<Float>,_ limit:Float)->Float {
+        var distance=limit
+        for o in obstacles {if let d=o.ray3D(origin,direction,distance) {distance=min(distance,d)}}
+        for door in doors {if let o=door.collider,let d=o.ray3D(origin,direction,distance) {distance=min(distance,d)}}
+        let stride=min(1.0,max(0.20,limit/120))
+        var d:Float=0.10
+        while d<distance {
+            let sample=origin+direction*d
+            if sample.y<=WorldHeight.at(P(x:sample.x,z:sample.z))+0.025 {distance=d;break}
+            d+=stride
+        }
+        return distance
+    }
+    private func resolveShot(cameraOrigin:SIMD3<Float>,cameraDirection:SIMD3<Float>,muzzle:SIMD3<Float>,range:Float)->(fighter:Fighter?,point:SIMD3<Float>,headshot:Bool,distance:Float) {
+        // First obtain the visible point beneath the central reticle. There is no target snapping.
+        var sightDistance=worldRayDistance(cameraOrigin,cameraDirection,range+4)
         for b in bots where b.alive {
-            let q=b.p-cameraP; let along=q.dot(dir); let shotY=camera.position.y+along*verticalSlope
-            if along>0 && along<maxD && shotY>WorldHeight.at(b.p)+0.12 && shotY<WorldHeight.at(b.p)+1.86 && (q-dir*along).length < (aim ? 0.55 : 0.65) {
-                let muzzleVector=b.p-origin; let d=muzzleVector.length
-                if visibleDistance(origin,muzzleVector.normalized,d)>=d-0.25 { target=b; maxD=along }
+            if let h=b.rayHit(cameraOrigin,cameraDirection,sightDistance) {sightDistance=h.distance}
+        }
+        var aimPoint=cameraOrigin+cameraDirection*sightDistance
+        if simd_dot(aimPoint-muzzle,cameraDirection)<0.05 {aimPoint=muzzle+cameraDirection*range}
+        let offset=aimPoint-muzzle
+        guard simd_length_squared(offset)>0.0001 else{return (nil,muzzle,false,0)}
+        let direction=simd_normalize(offset)
+        var distance=worldRayDistance(muzzle,direction,min(range,simd_length(offset)+0.12))
+        var target:Fighter?,headshot=false
+        // A muzzle blocked by cover cannot shoot an enemy visible over the shoulder.
+        for b in bots where b.alive {
+            if let h=b.rayHit(muzzle,direction,distance),h.distance<distance {target=b;headshot=h.headshot;distance=h.distance}
+        }
+        return (target,muzzle+direction*distance,headshot,distance)
+    }
+    func fire(aim:Bool) {
+        guard result==nil,player.alive,fireTimer<=0,reloadTimer<=0 else{return}
+        guard let w=weapon,guns.indices.contains(w) else{show("Hãy tìm và nhặt súng trước");fireTimer=0.6;return}
+        cancelHealing(false)
+        if magazines[w]==0 {reload();if ammoReserve==0 {show("Hết đạn");fireTimer=0.35};return}
+        magazines[w]-=1;fireTimer=gun.interval;player.fireAnimation();GameAudio.shared.playShot(w)
+        let cameraTransform=camera.simdWorldTransform
+        let cameraOrigin=SIMD3<Float>(cameraTransform.columns.3.x,cameraTransform.columns.3.y,cameraTransform.columns.3.z)
+        let forward3=simd_normalize(-SIMD3<Float>(cameraTransform.columns.2.x,cameraTransform.columns.2.y,cameraTransform.columns.2.z))
+        let right3=SIMD3<Float>(cameraTransform.columns.0.x,cameraTransform.columns.0.y,cameraTransform.columns.0.z)
+        let up3=SIMD3<Float>(cameraTransform.columns.1.x,cameraTransform.columns.1.y,cameraTransform.columns.1.z)
+        let forward=P(x:sin(yaw),z:-cos(yaw)),right=P(x:cos(yaw),z:sin(yaw))
+        let muzzleP=player.p+forward*(player.stance == .prone ? 1.65:0.64)+right*0.12
+        let muzzle=SIMD3<Float>(muzzleP.x,WorldHeight.at(player.p)+jumpHeight+player.stance.muzzle,muzzleP.z)
+        let stanceFactor:Float=player.stance == .prone ? 0.48:player.stance == .crouching ? 0.70:1
+        let movementFactor:Float=isAirborne ? 2.7:1+min(1,movementSpeed/6)*0.6
+        let spread=gun.spread*(aim ? 0.32:1)*stanceFactor*movementFactor
+        let pellets=w==3 ? 8:1
+        for i in 0..<pellets {
+            let theta=random(0,2*Float.pi),radius=sqrt(random(0,1))*spread
+            let direction=simd_normalize(forward3+right3*(cos(theta)*radius)+up3*(sin(theta)*radius))
+            let shot=resolveShot(cameraOrigin:cameraOrigin,cameraDirection:direction,muzzle:muzzle,range:gun.range)
+            if let target=shot.fighter {
+                let falloff=clamp(1-shot.distance/max(1,gun.range)*0.38,0.55,1)
+                let damage=gun.damage*falloff/(w==3 ? 6.0:1)
+                hit(target,damage:damage,byPlayer:true,headshot:shot.headshot)
+            }
+            if i<2 {
+                trace(from:SCNVector3(muzzle.x,muzzle.y,muzzle.z),to:SCNVector3(shot.point.x,shot.point.y,shot.point.z),color:rgb(1,0.82,0.45))
             }
         }
-        if let t=target { hit(t,damage:gun.damage,byPlayer:true); trace(from:vec(origin,1.25),to:vec(t.p,1.22),color:rgb(1,0.80,0.29)) }
-        else { let d=visibleDistance(origin,dir,gun.range); trace(from:vec(origin,1.25),to:vec(origin+dir*d,max(0.08,1.25+verticalSlope*d)),color:rgb(1,0.80,0.29)) }
-
+        recoil=min(0.16,recoil+(w==2 ? 0.075:w==3 ? 0.065:0.030)*(aim ? 0.65:1)*stanceFactor)
+        let flash=SCNSphere(radius:0.055);flash.segmentCount=6
+        flash.materials=[solid(rgb(1,0.78,0.30),emission:rgb(1,0.88,0.55))]
+        let node=SCNNode(geometry:flash);node.position=SCNVector3(muzzle.x,muzzle.y,muzzle.z)
+        node.scale=SCNVector3(0.55,0.55,1.6);node.eulerAngles.y = -yaw
+        world.addChildNode(node);node.runAction(.sequence([.wait(duration:0.035),.removeFromParentNode()]))
     }
     private func updateCamera(dt:Float,aim:Bool) {
-        let f=P(x:sin(yaw),z:-cos(yaw)); let right=P(x:cos(yaw),z:sin(yaw))
+        let cp=cos(pitch+recoil),sp=sin(pitch+recoil)
+        let forward=SIMD3<Float>(sin(yaw)*cp,sp,-cos(yaw)*cp)
+        let right=SIMD3<Float>(cos(yaw),0,sin(yaw))
+        let base=WorldHeight.at(player.p)+jumpHeight
+        let focus=SIMD3<Float>(player.p.x,base+player.stance.eye,player.p.z)
         let inside=rooms.contains{$0.contains(player.p,0)}
-        let dist:Float=inside ? (aim ? 1.25 : 2.20) : (aim ? 1.60 : 2.85)
-        let offset=f * -dist+right*(aim ? 0.80 : 0.66); var cameraPos=player.p+offset
-        // Pull the camera forward when a wall lies behind the player.
-        let d=visibleDistance(player.p,offset.normalized,offset.length)
-        if d<offset.length { cameraPos=player.p+offset.normalized*max(0.4,d-0.22) }
-        let goal=vec(cameraPos,inside ? 1.65+pitch : (aim ? 1.72+pitch : 2.08+pitch*2))
-        let t:Float=cameraReady ? min(1,dt*18) : 1; cameraReady=true
-        let old=camera.position; camera.position=SCNVector3(lerp(old.x,goal.x,t),lerp(old.y,goal.y,t),lerp(old.z,goal.z,t))
-        let target=player.p+f*14; camera.look(at:vec(target,1.42+(pitch+recoil)*5))
-        camera.camera?.fieldOfView=CGFloat(lerp(Float(camera.camera?.fieldOfView ?? 64),aim ? (weapon==2 ? 24 : 37) : 69,t))
+        let distance:Float=inside ? (aim ? 1.15:2.15):(aim ? 1.50:3.15)
+        let alpha=cameraReady ? min(1,max(0,dt)*13):1
+        shoulderBlend=lerp(shoulderBlend,shoulderRight ? 1:-1,alpha)
+        var goal=focus-forward*distance+right*(aim ? 0.60:0.63)*shoulderBlend
+        if !aim {goal.y+=0.20}
+        let offset=goal-focus,length=simd_length(offset)
+        if length>0.01 {
+            let clear=worldRayDistance(focus,offset/length,length)
+            if clear<length {goal=focus+offset/length*max(0.16,clear-0.16)}
+        }
+        let old=camera.simdPosition
+        var position=old+(goal-old)*alpha
+        let blended=position-focus,blendedLength=simd_length(blended)
+        if blendedLength>0.01 {
+            let clear=worldRayDistance(focus,blended/blendedLength,blendedLength)
+            if clear<blendedLength {position=focus+blended/blendedLength*max(0.16,clear-0.16)}
+        }
+        camera.simdPosition=position;cameraReady=true
+        let target=focus+forward*50
+        camera.look(at:SCNVector3(target.x,target.y,target.z))
+        let fieldOfView:Float=aim ? (weapon==2 ? 21:weapon==5 ? 31:40):68
+        camera.camera?.fieldOfView=CGFloat(lerp(Float(camera.camera?.fieldOfView ?? 64),fieldOfView,alpha))
+    }
+    // Deterministic helper checks run only by the CI controller; restore all touched match state.
+    func testCombatFlow()->Bool {
+        let oldStance=player.stance,oldHP=player.hp,oldArmor=player.armor,oldHelmet=player.helmet
+        let oldVertical=player.verticalOffset,oldTransform=player.node.transform
+        let oldJump=jumpHeight,oldVelocity=jumpVelocity,oldJumpCooldown=jumpCooldown,oldJumpY=jumpWorldY
+        let oldShoulder=shoulderRight,oldShoulderBlend=shoulderBlend
+        let oldStamina=stamina,oldMeds=meds,oldHeal=healRemaining,oldHealStart=healStart
+        let oldReload=reloadTimer,oldFire=fireTimer,oldHurt=hurtFlash
+        let oldNotice=notice,oldNoticeTimer=noticeTimer
+        let oldWeapon=weapon,oldOwned=ownedWeapons,oldMagazines=magazines,oldReserves=reserves
+        defer {
+            player.stance=oldStance;player.hp=oldHP;player.armor=oldArmor;player.helmet=oldHelmet
+            player.verticalOffset=oldVertical;player.node.transform=oldTransform
+            jumpHeight=oldJump;jumpVelocity=oldVelocity;jumpCooldown=oldJumpCooldown;jumpWorldY=oldJumpY
+            shoulderRight=oldShoulder;shoulderBlend=oldShoulderBlend;stamina=oldStamina
+            meds=oldMeds;healRemaining=oldHeal;healStart=oldHealStart
+            reloadTimer=oldReload;fireTimer=oldFire;hurtFlash=oldHurt
+            notice=oldNotice;noticeTimer=oldNoticeTimer
+            weapon=oldWeapon;ownedWeapons=oldOwned;magazines=oldMagazines;reserves=oldReserves
+            player.equip(oldWeapon)
+        }
+        guard result==nil,player.alive else{return false}
+        jumpHeight=0;jumpVelocity=0;jumpCooldown=0;player.verticalOffset=0
+        player.stance = .standing;stamina=100
+        toggleCrouch();guard stanceLabel=="NGỒI" else{return false}
+        toggleProne();guard stanceLabel=="NẰM" else{return false}
+        toggleProne();guard stanceLabel=="ĐỨNG" else{return false}
+        let initialShoulder=shoulderRight
+        switchShoulder();guard shoulderRight != initialShoulder else{return false}
+        switchShoulder();guard shoulderRight==initialShoulder else{return false}
+        jump();guard isAirborne,stamina==90 else{return false}
+        toggleProne();guard player.stance == .standing else{return false}
+        for _ in 0..<90 {updateJump(1.0/120.0)}
+        guard !isAirborne,jumpHeight==0,player.verticalOffset==0 else{return false}
+        player.hp=40;player.armor=0;player.helmet=0;meds=2;healRemaining=0
+        heal();guard isHealing,meds==2 else{return false}
+        updateHealing(1,moving:false,firing:false)
+        guard isHealing,healingProgress>0.2,healingProgress<0.4,player.hp==40 else{return false}
+        updateHealing(0.1,moving:true,firing:false)
+        guard !isHealing,meds==2,player.hp==40 else{return false}
+        heal();updateHealing(healDuration+0.1,moving:false,firing:false)
+        guard !isHealing,meds==1,player.hp==80 else{return false}
+        heal();hit(player,damage:1,byPlayer:false)
+        guard !isHealing,meds==1,player.hp==79 else{return false}
+        heal();updateHealing(0.1,moving:false,firing:true)
+        guard !isHealing,meds==1 else{return false}
+        equip(-1);equip(guns.count)
+        guard weapon==oldWeapon,ownedWeapons==oldOwned else{return false}
+        let base=WorldHeight.at(P.zero)
+        let cover=Obstacle(center:P.zero,half:P(x:1,z:1),height:1,baseY:0.4)
+        guard cover.ray3D(SIMD3<Float>(-3,base+2,0),SIMD3<Float>(1,0,0),6)==nil,
+              let top=cover.ray3D(SIMD3<Float>(0,base+3,0),SIMD3<Float>(0,-1,0),6),
+              abs(top-1.6)<0.01 else{return false}
+        return true
     }
     // Deterministic, CI-only gameplay check. No inventory is granted in real matches.
     func testLootFlow()->Bool {
@@ -460,23 +747,35 @@ final class Battle {
         if zoneTime<=0 && zoneStage<radii.count-1 { zoneStage+=1; zoneTime=durations[zoneStage]; show("Vòng bo đang thu hẹp!") }
         if zoneStage>0 { let progress=clamp(1-zoneTime/durations[zoneStage],0,1); zoneRadius=lerp(radii[zoneStage-1],radii[zoneStage],progress) }
         outside=(player.p-zoneCenter).length>zoneRadius
-        if outside { player.hp=max(0,player.hp-dt*(3+Float(zoneStage)*2)); hurtFlash=max(hurtFlash,0.12); if !player.alive { result="BẠN ĐÃ BỊ LOẠI" } }
+        if outside {cancelHealing(false);player.hp=max(0,player.hp-dt*(3+Float(zoneStage)*2)); hurtFlash=max(hurtFlash,0.12); if !player.alive { result="BẠN ĐÃ BỊ LOẠI" } }
         updateRing()
     }
     func step(dt:Float,move input:P,firing:Bool,sprint:Bool,aim:Bool) {
         guard result==nil else{return}
         elapsed+=dt; recoil=max(0,recoil-dt*0.45); fireTimer=max(0,fireTimer-dt); hitFlash=max(0,hitFlash-dt); hurtFlash=max(0,hurtFlash-dt); noticeTimer=max(0,noticeTimer-dt)
         if reloadTimer>0 {reloadTimer-=dt;if reloadTimer<=0 {reloadTimer=0;if let w=weapon {let ammo=guns[w].ammo;let n=min(gun.capacity-magazines[w],reserves[ammo]);magazines[w]+=n;reserves[ammo]-=n}}}
-        let running=sprint && stamina>1 && input.length>0.1 && !aim
-        stamina=clamp(stamina+dt*(running ? -19 : 13),0,100)
-        let f=P(x:sin(yaw),z:-cos(yaw)),r=P(x:cos(yaw),z:sin(yaw)); let movement=r*input.x+f*input.z
-        let speed:Float=(running ? 8.4 : aim ? 2.7 : 5.0)*min(1,input.length)
-        move(player,movement.normalized*speed*dt); player.yaw=yaw; player.animate(dt:dt,speed:speed)
+        aimingLastFrame=aim
+        updateHealing(dt,moving:input.length>0.14,firing:firing)
+        updateJump(dt)
+        let running=sprint && stamina>1 && input.length>0.1 && !aim && player.stance == .standing && !isHealing
+        stamina=clamp(stamina+dt*(running ? -19:13),0,100)
+        let f=P(x:sin(yaw),z:-cos(yaw)),r=P(x:cos(yaw),z:sin(yaw))
+        let movement=r*input.x+f*input.z
+        let stanceSpeed:Float=player.stance == .prone ? 1.05:player.stance == .crouching ? (aim ? 1.5:2.25):(running ? 8.1:aim ? 2.65:4.8)
+        let speed=stanceSpeed*min(1,input.length)*(isHealing ? 0:1)
+        let oldPlayerP=player.p
+        player.yaw=yaw;move(player,movement.normalized*speed*dt)
+        updateJump(0)
+        movementSpeed=dt>0 ? (player.p-oldPlayerP).length/dt:0
+        player.animate(dt:dt,speed:movementSpeed)
+        GameAudio.shared.updateMovement(dt:dt,speed:player.stance == .prone ? 0:movementSpeed,grounded:!isAirborne)
         updateCamera(dt:dt,aim:aim)
         streamedWorld.update(player.p,dt:dt)
         updateScenery(dt:dt)
         refreshBotVisuals(dt)
-        if firing { fire(aim:aim) }
+        let automatic=weapon.map{[0,1].contains($0)} ?? false
+        if firing && (automatic || !triggerWasHeld) {fire(aim:aim)}
+        triggerWasHeld=firing
         advanceZone(dt)
         if result != nil { return }
         for b in bots where b.alive {
@@ -519,17 +818,41 @@ final class Battle {
                 if nearest>11 { dir=q.normalized; speed=3.0 } else if nearest<5 { dir=q.normalized * -0.65 } else { dir=P(x:q.z,z:-q.x).normalized*0.55 }
                 if let w=b.botWeapon,b.botAmmo>0,b.cooldown<=0 && nearest<min(48,guns[w].range) && visibleDistance(b.p,q.normalized,nearest)>=nearest-0.25 {
                     b.cooldown=random(0.8,1.8); b.botAmmo-=1;b.fireAnimation()
-                    let accuracy=clamp(0.78-nearest*0.012,0.18,0.75); let didHit=random(0,1)<accuracy
-                    let end=didHit ? t.p : t.p+P(x:random(-2.3,2.3),z:random(-2.3,2.3))
-                    trace(from:vec(b.p,1.26),to:vec(end,1.25),color:rgb(1,0.45,0.19))
-                    if didHit {hit(t,damage:guns[w].damage*random(0.25,0.48),byPlayer:false)}
+                    let accuracy=clamp(0.78-nearest*0.012,0.18,0.75)
+                    let accurate=random(0,1)<accuracy
+                    let originP=b.p+b.forward*0.65
+                    let origin=SIMD3<Float>(originP.x,WorldHeight.at(b.p)+1.31,originP.z)
+                    let targetP=t.stance == .prone ? t.p+t.forward*0.72:t.p
+                    let jitter:Float=accurate ? 0.04:1.8
+                    let point=SIMD3<Float>(targetP.x+random(-jitter,jitter),WorldHeight.at(t.p)+t.verticalOffset+t.stance.height*0.61+random(-jitter*0.25,jitter*0.25),targetP.z+random(-jitter,jitter))
+                    let delta=point-origin
+                    if simd_length_squared(delta)>0.001 {
+                        let direction=simd_normalize(delta)
+                        var distance=worldRayDistance(origin,direction,min(guns[w].range,simd_length(delta)+3))
+                        var struck:Fighter?,head=false
+                        for candidate in [player]+bots where candidate !== b && candidate.alive {
+                            if let h=candidate.rayHit(origin,direction,distance),h.distance<distance {
+                                distance=h.distance;struck=candidate;head=h.headshot
+                            }
+                        }
+                        let end=origin+direction*distance
+                        if (b.p-player.p).length<110 {
+                            trace(from:SCNVector3(origin.x,origin.y,origin.z),to:SCNVector3(end.x,end.y,end.z),color:rgb(1,0.52,0.26))
+                        }
+                        if let victim=struck {hit(victim,damage:guns[w].damage*random(0.25,0.48),byPlayer:false,headshot:head)}
+                    }
                 }
             } else {
                 if b.think<=0 { b.think=random(1,3); b.wander=(P(x:random(-1,1),z:random(-1,1))+(zoneCenter-b.p).normalized*0.5).normalized }
                 dir=b.wander; b.yaw=dir.yaw
             }
             let old=b.p; move(b,dir*speed*dt)
-            if dir.length>0.2 && (b.p-old).length<0.004 { let side=P(x:dir.z,z:-dir.x); move(b,side*speed*dt); b.wander=side; b.think=0.5 }
+            if dir.length>0.2 && (b.p-old).length<0.004 {
+                if let door=doors.first(where:{!$0.isOpen && ($0.center-b.p).length<1.8}) {
+                    _=door.toggle(occupied:[player.p]+bots.filter{$0.alive}.map{$0.p})
+                }
+                let side=P(x:dir.z,z:-dir.x);move(b,side*speed*dt);b.wander=side;b.think=0.5
+            }
             if (target==nil || b.botWeapon==nil || b.botAmmo==0) && dir.length>0.1 { b.yaw=dir.yaw }; b.animate(dt:dt,speed:dir.length*speed)
         }
         if player.alive && bots.allSatisfy({!$0.alive}) { result="CHIẾN THẮNG!" }
