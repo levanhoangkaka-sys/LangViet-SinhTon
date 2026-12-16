@@ -33,6 +33,8 @@ jobs:
           echo "ca635ed489d8bf54fac8d7687056c651193de0740830a7738cc034adc63e3027  ktx.deb" | sha256sum -c -
           sudo dpkg -i ktx.deb
           npm ci --prefix game_tools --no-audit --no-fund
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
           ffmpeg -version
       - name: Convert real meshes, textures and recorded audio
         run: |
