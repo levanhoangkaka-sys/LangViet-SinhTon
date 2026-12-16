@@ -1,0 +1,106 @@
+name: Collect and package free Battle Royale assets
+on:
+  workflow_dispatch:
+  push:
+    branches: [assets-collection-20261216]
+    paths:
+      - '.github/workflows/collect-free-assets.yml'
+      - 'asset_tools/**'
+permissions:
+  contents: read
+concurrency:
+  group: langviet-free-assets
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install free audit utility
+        run: python3 -m pip install --disable-pip-version-check Pillow
+      - name: Download real CC0 assets and verify source checksums
+        run: python3 asset_tools/collect.py "$PWD/work_assets/LangViet-SinhTon-Free-Assets-20261216"
+      - name: Prepare pinned free MakeHuman character tool
+        run: |
+          set -euo pipefail
+          git clone --quiet https://github.com/TuriaArt/3d-gen-TU.git "$RUNNER_TEMP/ara"
+          cd "$RUNNER_TEMP/ara"
+          git checkout --quiet 3d78dcad462feeeb64db7fe667a7c34105a10a45
+          npm ci --no-audit --no-fund
+          npm run setup-assets
+      - name: Export default male and female, separate skins, and procedural animations
+        run: |
+          set -euo pipefail
+          cp asset_tools/export_characters.ts "$RUNNER_TEMP/ara/scripts/export-langviet.ts"
+          cd "$RUNNER_TEMP/ara"
+          npx tsx scripts/export-langviet.ts "$GITHUB_WORKSPACE/work_assets/LangViet-SinhTon-Free-Assets-20261216"
+      - name: Assemble optional sample environment
+        run: |
+          if [ -f asset_tools/assemble.mjs ]; then
+            npm install --prefix "$RUNNER_TEMP/asset-io" --no-audit --no-fund @gltf-transform/core@4.5.1 @gltf-transform/extensions@4.5.1 @gltf-transform/functions@4.5.1 meshoptimizer
+            cp asset_tools/assemble.mjs "$RUNNER_TEMP/asset-io/assemble.mjs"
+            node "$RUNNER_TEMP/asset-io/assemble.mjs" "$GITHUB_WORKSPACE/work_assets/LangViet-SinhTon-Free-Assets-20261216"
+          fi
+      - name: Audit all real files and test final ZIP
+        run: python3 asset_tools/package.py "$PWD/work_assets/LangViet-SinhTon-Free-Assets-20261216" "$PWD/dist/LangViet-SinhTon-Free-Assets-20261216.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LangViet-SinhTon-Free-Assets-20261216
+          path: dist/LangViet-SinhTon-Free-Assets-20261216.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: asset-collection-reports
+          path: |
+            work_assets/LangViet-SinhTon-Free-Assets-20261216/00_docs/
+            dist/release-summary.json
+          retention-days: 14
+          if-no-files-found: ignore
+  publish:
+    needs: collect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: LangViet-SinhTon-Free-Assets-20261216
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: asset-collection-reports
+          path: reports
+      - name: Publish the single validated ZIP on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          p=Path('dist/LangViet-SinhTon-Free-Assets-20261216.zip')
+          s=next(Path('reports').rglob('release-summary.json'))
+          j=json.loads(s.read_text())
+          digest=hashlib.sha256(p.read_bytes()).hexdigest()
+          assert digest==j['zip_sha256']
+          notes=f"""Bộ tài nguyên miễn phí cho Làng Việt Sinh Tồn.
+
+          File thực tế: {p.stat().st_size:,} bytes; {j['glb_files']} GLB; {j['rigged_glb_files']} GLB có rig; {j['unique_animation_names']} tên animation.
+          SHA-256: {digest}
+
+          Mở README_VI.md và 00_docs/coverage.json để xem phạm vi và các mục còn thiếu. Nguồn và giấy phép nằm trong ZIP. Đây là bộ nguyên liệu, chưa phải game/bản đồ hoàn chỉnh; chưa benchmark trên iPhone. Một số GLB yêu cầu meshopt và KTX2.
+          """
+          Path('notes.md').write_text(notes)
+          PY
+          gh release create "assets-20261216-r1" "dist/LangViet-SinhTon-Free-Assets-20261216.zip" --target "${{ github.sha }}" --title "Làng Việt Sinh Tồn — Free Asset Collection 16-12-2026" --notes-file notes.md --prerelease
