@@ -204,7 +204,7 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
         _=menu.label(mode.subtitle,rect(617,216,192,21),size:10,color:FrontPage.muted)
         menu.button("CHỌN CHẾ ĐỘ  ›",rect(610,246,206,44)){[weak self] in self?.showModes()}
         menu.button("BẮT ĐẦU",rect(604,307,218,61),primary:true){[weak self] in self?.beginQueue()}
-        if smoke {DispatchQueue.main.asyncAfter(deadline:.now()+2.8){[weak self] in guard let self=self,self.stage == .lobby else{return};self.beginQueue()}}
+        if smoke {DispatchQueue.main.asyncAfter(deadline:.now()+8){[weak self] in guard let self=self,self.stage == .lobby else{return};self.beginQueue()}}
     }
     private func showArmory() {
         stage = .armory;hud.isHidden=true;menu.isHidden=false;menu.reset()
@@ -361,7 +361,7 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
         waitLabel=menu.label("5",rect(272,113,300,60),size:45,weight:.black,align:.center)
         _=menu.label("\(g.aliveCount) / \(r.mode.fighters) • \(r.bots.count) BOT AI",rect(20,332,360,40),size:14,color:FrontPage.gold,weight:.bold)
         menu.button("RỜI PHÒNG",rect(650,330,174,42)){[weak self] in self?.showLobby()}
-        waitRemaining=5;last=0;display?.isPaused = !sceneActive
+        waitRemaining=smoke ? 10:5;last=0;display?.isPaused = !sceneActive
     }
     private func beginBattle() {
         guard let g=game else{return}

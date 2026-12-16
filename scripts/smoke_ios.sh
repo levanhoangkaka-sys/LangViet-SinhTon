@@ -89,6 +89,12 @@ while (( SECONDS-start < 900 )); do
     fi
     if [[ -s "$MARKERS/langviet-scene-ready.txt" ]]; then
         xcrun simctl io "$UDID" screenshot smoke/battle.png
+        for shot in smoke/lobby.png smoke/waiting.png smoke/battle.png; do
+            [[ -s "$shot" ]] || continue
+            width=$(sips -g pixelWidth "$shot" | awk '/pixelWidth:/ {print $2}')
+            height=$(sips -g pixelHeight "$shot" | awk '/pixelHeight:/ {print $2}')
+            if (( height > width )); then sips --rotate 270 "$shot" >/dev/null; fi
+        done
         sleep 5
         [[ "$APP_PID" =~ ^[0-9]+$ ]] && kill -0 "$APP_PID"
         echo "$APP_PID $BUNDLE" > smoke/process.txt

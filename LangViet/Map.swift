@@ -29,7 +29,7 @@ final class WorldDoor {
         for side:Float in [-1,1] {
             let n=SCNNode(geometry:handle);place(n,leaf,width-0.23,1.04,side*0.085)
         }
-        hinge.addChildNode(leaf.flattenedClone())
+        hinge.addChildNode(leaf)
         hinge.eulerAngles.y = .pi*0.49
     }
     private var closedCollider:Obstacle {
@@ -77,7 +77,7 @@ private enum VillageFurniture {
                 for dx:Float in [-0.12,0.12] {for dz:Float in [-0.12,0.12] {place(RealArt.box(0.055,0.40,0.055,"wood"),root,x+dx,0.20,dz)}}
             }
         }
-        let flattened=root.flattenedClone();templates[kind]=flattened;return flattened.clone()
+        templates[kind]=root;return root.clone()
     }
 }
 
@@ -116,13 +116,10 @@ extension Battle {
             let p=n.position;n.removeFromParentNode()
             n.position=SCNVector3(p.x-center.x,p.y-baseY,p.z-center.z);group.addChildNode(n)
         }
-        let finished=group.flattenedClone();finished.name="village/architecture"
-        if let size=farSize,let geometry=finished.geometry {
-            let proxy=SCNNode()
-            place(RealArt.box(CGFloat(size.x),CGFloat(height),CGFloat(size.z),"plaster"),proxy,0,height/2-baseY,0)
-            place(RealArt.box(CGFloat(size.x+0.5),0.18,CGFloat(size.z+0.5),"roof"),proxy,0,height+0.09-baseY,0)
-            if let low=proxy.flattenedClone().geometry {geometry.levelsOfDetail=[SCNLevelOfDetail(geometry:low,worldSpaceDistance:88)]}
-        }
+        // Keep source nodes intact. Runtime merging of generated primitives and
+        // native furniture produced a null SceneKit mesh on the iOS simulator.
+        // The existing distance culling still bounds visible architecture.
+        let finished=group;finished.name="village/architecture"
         world.addChildNode(finished);scenery.append(finished)
     }
     private func furnish(_ key:String?,fallback:String,x:Float,z:Float,yaw:Float=0) {
