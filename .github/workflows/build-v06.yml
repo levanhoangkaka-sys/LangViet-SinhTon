@@ -1,0 +1,169 @@
+name: Build and verify Lang Viet v0.6
+on:
+  workflow_dispatch:
+  push:
+    branches: [game-v06-battle-royale]
+    paths: ['LangViet/**', 'LangViet.xcodeproj/**', 'game_tools/**', 'scripts/smoke_ios.sh', '.github/workflows/build-v06.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: langviet-v06
+  cancel-in-progress: false
+jobs:
+  native-art:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Restore verified free asset collection
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 "https://github.com/levanhoangkaka-sys/LangViet-SinhTon/releases/download/assets-20261216-r3/LangViet-SinhTon-Free-Assets-20261216.zip" -o collection.zip
+          echo "00a5ce863a7cf980597d5751c99338fd6796b34af075feba228adcb54026d55e  collection.zip" | sha256sum -c -
+          unzip -q collection.zip -d collection
+          rm collection.zip
+      - name: Install pinned free conversion tools
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 "https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-x86_64.deb" -o ktx.deb
+          echo "ca635ed489d8bf54fac8d7687056c651193de0740830a7738cc034adc63e3027  ktx.deb" | sha256sum -c -
+          sudo dpkg -i ktx.deb
+          npm ci --prefix game_tools --no-audit --no-fund
+          ffmpeg -version
+      - name: Convert real meshes, textures and recorded audio
+        run: |
+          set -euo pipefail
+          node game_tools/convert_combat.mjs "$PWD/collection/LangViet-SinhTon-Free-Assets-20261216" "$PWD/native-art"
+          python3 game_tools/prepare_audio.py "$PWD/collection/LangViet-SinhTon-Free-Assets-20261216" "$PWD/native-art"
+          test -s native-art/CombatModels/manifest.json
+          test -s native-art/Audio/manifest.json
+          tar -czf native-art.tar.gz -C native-art .
+          sha256sum native-art.tar.gz > native-art.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v06-native-art
+          path: |
+            native-art.tar.gz
+            native-art.sha256
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v06-conversion-reports
+          path: |
+            native-art/CombatModels/conversion_report.json
+            native-art/CombatModels/CREDITS.txt
+            native-art/Audio/conversion_report.json
+            native-art/Audio/CREDITS.txt
+          retention-days: 14
+          if-no-files-found: ignore
+  ios:
+    needs: native-art
+    runs-on: macos-26-intel
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@v4
+        with: {name: v06-native-art, path: .}
+      - name: Restore verified terrain and character resources
+        run: |
+          set -euo pipefail
+          base="https://github.com/levanhoangkaka-sys/LangViet-SinhTon/releases/download/v0.5-ci-assets"
+          curl --fail --location --retry 4 "$base/hd-art-inputs.tar.gz" -o hd-art-inputs.tar.gz
+          curl --fail --location --retry 4 "$base/hd-art-inputs.sha256" -o hd-art-inputs.sha256
+          shasum -a 256 -c hd-art-inputs.sha256
+          tar -xzf hd-art-inputs.tar.gz
+          rm hd-art-inputs.tar.gz
+          shasum -a 256 -c native-art.sha256
+          tar -xzf native-art.tar.gz -C LangViet/Art
+          rm native-art.tar.gz
+          test -s LangViet/Art/CombatModels/rifle/mesh.json
+          test -s LangViet/Art/Audio/manifest.json
+      - name: Compile device app
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -project LangViet.xcodeproj -scheme LangViet -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          mkdir -p Payload dist
+          mv build/Build/Products/Release-iphoneos/LangViet.app Payload/
+          test -s Payload/LangViet.app/Art/CombatModels/rifle/idle0.bin
+          test -s Payload/LangViet.app/Art/CombatModels/manifest.json
+          test -s Payload/LangViet.app/Art/Audio/manifest.json
+          otool -L Payload/LangViet.app/LangViet > linked-frameworks.log
+          if grep -F GLTFKit2 linked-frameworks.log; then exit 1; fi
+          zip -1qr dist/LangViet-v0.6.0-unsigned.ipa Payload
+          unzip -tq dist/LangViet-v0.6.0-unsigned.ipa
+          shasum -a 256 dist/LangViet-v0.6.0-unsigned.ipa > dist/LangViet-v0.6.0-unsigned.ipa.sha256
+          rm -rf Payload build
+      - name: Test balanced graphics and gameplay
+        run: |
+          set -euo pipefail
+          LANGVIET_CI_HD=0 bash scripts/smoke_ios.sh
+          grep -F 'v0.6 combat/doors/HUD/native/audio passed; quality=balanced' smoke/result.txt
+          mv smoke smoke-balanced
+      - name: Test HD graphics and PBR resources
+        run: |
+          set -euo pipefail
+          LANGVIET_CI_HD=1 bash scripts/smoke_ios.sh
+          grep -F 'v0.6 combat/doors/HUD/native/audio passed; quality=HD' smoke/result.txt
+          mv smoke smoke-hd
+      - name: Prepare preview
+        run: |
+          sips -s format jpeg -s formatOptions 85 smoke-hd/battle.png --out dist/LangViet-v0.6.0-preview.jpg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LangViet-v06-simulator-tested
+          path: dist/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: LangViet-v06-test-reports
+          path: |
+            build.log
+            linked-frameworks.log
+            smoke/
+            smoke-balanced/
+            smoke-hd/
+          retention-days: 14
+          if-no-files-found: ignore
+  publish:
+    needs: ios
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@v4
+        with: {name: LangViet-v06-simulator-tested, path: dist}
+      - name: Publish tested candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TESTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sha256sum -c dist/LangViet-v0.6.0-unsigned.ipa.sha256
+          cat > release-notes.md <<'NOTES'
+          Làng Việt v0.6 — bản thử nghiệm có model súng/vật phẩm và âm thanh thật, HUD/kho đồ mới, ngồi/nằm/nhảy, đổi vai ngắm, hồi máu có thời gian và cửa tương tác.
+
+          Đã build ARM64 và kiểm tra trình mô phỏng ở cả chế độ Mượt/HD, gồm kiểm tra chiến đấu, cửa, HUD, model/audio và luồng vào trận. Đây là game offline với đối thủ AI; chưa xác nhận FPS hay hiệu năng trên iPhone thật.
+
+          IPA chưa ký, cần ký hợp lệ trước khi cài. Nguồn/giấy phép nằm trong repository và game. Bộ tài nguyên riêng: assets-20261216-r3.
+          NOTES
+          tag="v0.6.0-rc.${{ github.run_number }}"
+          gh release create "$tag" dist/LangViet-v0.6.0-unsigned.ipa dist/LangViet-v0.6.0-unsigned.ipa.sha256 dist/LangViet-v0.6.0-preview.jpg --target "$TESTED_SHA" --title "Làng Việt v0.6 — bản thử đã kiểm tra mô phỏng" --notes-file release-notes.md --prerelease
+

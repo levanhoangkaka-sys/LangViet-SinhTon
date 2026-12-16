@@ -6,12 +6,20 @@ import MetalKit
 import simd
 
 // Read only pre-baked, validated geometry. No GLTF runtime parser, skinner,
-// morph targets, environment-map preprocessing or PBR shaders on this path.
+// morph targets or environment-map preprocessing on this path. New static props
+// may use PBR in enhanced mode, with explicit safe linear RGBA data textures.
 private struct MobileMaterialSpec:Decodable {
     let indices:String
     let count:Int
     let texture:String?
     let color:[CGFloat]
+    let normal:String?
+    let roughness:String?
+    let metalness:String?
+    let metallicFactor:CGFloat?
+    let roughnessFactor:CGFloat?
+    let physicallyBased:Bool?
+    let doubleSided:Bool?
 }
 private struct MobileClipSpec:Decodable {
     let duration:Float
@@ -24,11 +32,13 @@ private struct MobileMeshSpec:Decodable {
     let materials:[MobileMaterialSpec]
     let clips:[String:MobileClipSpec]
     let anchors:[String:[Float]]?
+    let tangents:String?
 }
 private final class MobileMesh {
     let spec:MobileMeshSpec
     private let folder:URL
     private let uv:SCNGeometrySource
+    private let tangent:SCNGeometrySource?
     private let elements:[SCNGeometryElement]
     private let materials:[SCNMaterial]
     private var frames=[String:SCNGeometry]()
@@ -43,7 +53,8 @@ private final class MobileMesh {
               !spec.materials.isEmpty,spec.materials.count<=24 else{return nil}
         var es=[SCNGeometryElement](),ms=[SCNMaterial]()
         for m in spec.materials {
-            guard m.count>0,m.count%3==0,m.count<=420000,m.color.count==4,
+            guard m.count>0,m.count%3==0,m.count<=420000,m.color.count==4,m.color.allSatisfy({$0.isFinite && $0>=0 && $0<=1}),
+                  (m.metallicFactor ?? 0).isFinite,(m.roughnessFactor ?? 1).isFinite,
                   let indices=try? Data(contentsOf:folder.appendingPathComponent(m.indices)),
                   indices.count==m.count*4 else{return nil}
             let valid=indices.withUnsafeBytes{raw -> Bool in
@@ -56,7 +67,7 @@ private final class MobileMesh {
             es.append(SCNGeometryElement(data:indices,primitiveType:.triangles,primitiveCount:m.count/3,bytesPerIndex:4))
             let mat=SCNMaterial()
             mat.lightingModel = .lambert
-            mat.diffuse.contents=UIColor(red:m.color[0],green:m.color[1],blue:m.color[2],alpha:1)
+            mat.diffuse.contents=UIColor(red:m.color[0],green:m.color[1],blue:m.color[2],alpha:m.color[3])
             if let texture=m.texture {
                 if texture.hasPrefix("@") {
                     mat.diffuse.contents=RealArt.image(String(texture.dropFirst())+"_diff") as Any? ?? mat.diffuse.contents
@@ -69,7 +80,23 @@ private final class MobileMesh {
             mat.diffuse.minificationFilter = .linear
             mat.diffuse.magnificationFilter = .linear
             mat.diffuse.mipFilter = .linear
-            mat.isDoubleSided=true
+            mat.isDoubleSided=m.doubleSided ?? true
+            if m.physicallyBased==true {
+                // Old character images already contain their baked factor.
+                // New static models preserve it separately in native metadata.
+                if m.texture != nil {mat.multiply.contents=UIColor(red:m.color[0],green:m.color[1],blue:m.color[2],alpha:m.color[3])}
+                mat.lightingModel = .blinn
+                mat.specular.contents=UIColor(white:0.10,alpha:1);mat.shininess=0.25
+                if RealArt.enhanced {
+                    mat.lightingModel = .physicallyBased
+                    mat.roughness.contents=NSNumber(value:Double(max(0.04,min(1,m.roughnessFactor ?? 1))))
+                    mat.metalness.contents=NSNumber(value:Double(max(0,min(1,m.metallicFactor ?? 0))))
+                    if let name=m.normal,let texture=RealArt.linearTexture(folder.appendingPathComponent(name),maxSize:1024) {mat.normal.contents=texture}
+                    if let name=m.roughness,let texture=RealArt.linearTexture(folder.appendingPathComponent(name),maxSize:1024) {mat.roughness.contents=texture;mat.roughness.intensity=m.roughnessFactor ?? 1}
+                    if let name=m.metalness,let texture=RealArt.linearTexture(folder.appendingPathComponent(name),maxSize:1024) {mat.metalness.contents=texture;mat.metalness.intensity=m.metallicFactor ?? 0}
+                    for property in [mat.normal,mat.roughness,mat.metalness] {property.wrapS = .repeat;property.wrapT = .repeat;property.mipFilter = .linear}
+                }
+            }
             ms.append(mat)
         }
         guard es.reduce(0,{$0+$1.primitiveCount})==spec.triangles else{return nil}
@@ -77,6 +104,9 @@ private final class MobileMesh {
         elements=es;materials=ms
         uv=SCNGeometrySource(data:bytes,semantic:.texcoord,vectorCount:spec.vertexCount,
             usesFloatComponents:true,componentsPerVector:2,bytesPerComponent:4,dataOffset:0,dataStride:8)
+        if let name=spec.tangents,let data=try? Data(contentsOf:folder.appendingPathComponent(name)),data.count==spec.vertexCount*16 {
+            tangent=SCNGeometrySource(data:data,semantic:.tangent,vectorCount:spec.vertexCount,usesFloatComponents:true,componentsPerVector:4,bytesPerComponent:4,dataOffset:0,dataStride:16)
+        } else {tangent=nil}
         guard geometry(clip:"idle",index:0) != nil else{return nil}
     }
     func geometry(clip:String,index:Int)->SCNGeometry? {
@@ -89,7 +119,8 @@ private final class MobileMesh {
             usesFloatComponents:true,componentsPerVector:3,bytesPerComponent:4,dataOffset:0,dataStride:24)
         let normals=SCNGeometrySource(data:data,semantic:.normal,vectorCount:spec.vertexCount,
             usesFloatComponents:true,componentsPerVector:3,bytesPerComponent:4,dataOffset:12,dataStride:24)
-        let g=SCNGeometry(sources:[positions,normals,uv],elements:elements)
+        var sources=[positions,normals,uv];if let tangent=tangent {sources.append(tangent)}
+        let g=SCNGeometry(sources:sources,elements:elements)
         g.materials=materials
         frames[file]=g;frameOrder.append(file)
         if frameOrder.count>(spec.vertexCount>25000 ? 8:20) {let old=frameOrder.removeFirst();frames.removeValue(forKey:old)}
@@ -102,12 +133,45 @@ enum RealArt {
     private static var materials=[String:SCNMaterial]()
     private static var boxes=[String:SCNBox]()
     private static var environment=[String:MobileMesh]()
+    private static var combatModels=[String:MobileMesh]()
+    private static var missingCombat=Set<String>()
     static var enhanced=false
     static let mapPreview:UIImage? = {
         guard let url=Bundle.main.resourceURL?.appendingPathComponent("Art/World/overview.jpg") else{return nil}
         return decodeImage(url,maxSize:768)
     }()
+    // Static native props share geometry and material buffers across nodes.
+    // Source GLB/KTX2 decoding happens in CI, never on the render thread.
+    private static func combatGeometry(_ name:String)->SCNGeometry? {
+        if let mesh=combatModels[name] {return mesh.geometry(clip:"idle",index:0)}
+        guard !missingCombat.contains(name),let root=Bundle.main.resourceURL else{return nil}
+        let folder=root.appendingPathComponent("Art/CombatModels").appendingPathComponent(name)
+        guard let mesh=MobileMesh(folder:folder),let geometry=mesh.geometry(clip:"idle",index:0) else {missingCombat.insert(name);return nil}
+        combatModels[name]=mesh;return geometry
+    }
+    static var combatAssetCount:Int {combatModels.count}
+    static func weapon(_ index:Int)->SCNNode? {
+        guard (0..<6).contains(index) else{return nil}
+        let key=index==4 ? "pistol":index==3 ? "shotgun":"rifle"
+        guard let geometry=combatGeometry(key) else{return nil}
+        let node=SCNNode(geometry:geometry)
+        if index==1 {node.scale=SCNVector3(0.86,0.86,0.86)}
+        if index==2 || index==5,let optic=combatGeometry("scope") {
+            let scope=SCNNode(geometry:optic);scope.position=SCNVector3(0,0.11,-0.08);node.addChildNode(scope)
+        }
+        if index==2 {node.scale=SCNVector3(1.12,1.12,1.12)}
+        return node
+    }
+    static func item(_ kind:Int)->SCNNode? {
+        let key:String
+        switch kind {case 0,11,12,13:key="ammo";case 1:key="medkit";case 10:key="backpack";default:return nil}
+        guard let geometry=combatGeometry(key) else{return nil}
+        let node=SCNNode(geometry:geometry)
+        let scale:Float=kind==10 ? 0.60:kind==1 ? 0.85:0.65
+        node.scale=SCNVector3(scale,scale,scale);return node
+    }
     static func prop(_ name:String)->SCNNode? {
+        if let geometry=combatGeometry(name) {return SCNNode(geometry:geometry)}
         if let mesh=environment[name],let g=mesh.geometry(clip:"idle",index:0) {return SCNNode(geometry:g)}
         guard let base=Bundle.main.resourceURL?.appendingPathComponent("Art/Environment"),let mesh=MobileMesh(folder:base.appendingPathComponent(name)),let g=mesh.geometry(clip:"idle",index:0) else{return nil}
         environment[name]=mesh;return SCNNode(geometry:g)
@@ -131,6 +195,7 @@ enum RealArt {
         if RealArt.enhanced && models["hero"]==nil {
             models["hero"]=autoreleasepool{MobileMesh(folder:base.appendingPathComponent("hero"))}
         }
+        for key in ["rifle","pistol","shotgun","ammo","medkit","backpack","scope"] {_=combatGeometry(key)}
         completion(nil)
     }
     static func modelKey(player:Bool,variant:Int)->String {
@@ -154,6 +219,7 @@ enum RealArt {
     static func resetActorPool() {
         actorPool.removeAll();actorCounts.removeAll()
         materials.removeAll();boxes.removeAll();environment.removeAll()
+        combatModels.removeAll();missingCombat.removeAll()
     }
     static func decodeImage(_ url:URL,maxSize:Int)->UIImage? {
         guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}

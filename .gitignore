@@ -11,3 +11,6 @@ LangViet/Assets.xcassets/AppIcon.appiconset/Icon.png
 LangViet/Art/
 build_art/
 .ara3d-cache/
+.build/
+dist/
+node_modules/

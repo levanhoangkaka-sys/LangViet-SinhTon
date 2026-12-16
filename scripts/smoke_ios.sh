@@ -40,10 +40,16 @@ collect_failure() {
 trap collect_failure EXIT
 xcrun simctl list devices available -j > smoke/devices.json
 UDID="$(python3 - <<'PY'
-import json
+import json,subprocess
 d=json.load(open('smoke/devices.json'))
 choices=[x for k,v in d['devices'].items() if 'iOS' in k for x in v if x.get('isAvailable') and 'iPhone' in x['name']]
-print(choices[0]['udid'] if choices else '')
+target=next((x for x in choices if 'iPhone14Pro' in x['name'].replace(' ','')),None)
+if target is None:
+    runtimes=[k for k in d['devices'] if 'iOS' in k]
+    if runtimes:
+        result=subprocess.run(['xcrun','simctl','create','LangViet iPhone 14 Pro CI','com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro',runtimes[-1]],capture_output=True,text=True)
+        if result.returncode==0:target={'udid':result.stdout.strip()}
+print(target['udid'] if target else choices[0]['udid'] if choices else '')
 PY
 )"
 if [[ -z "$UDID" ]]; then echo 'FAILED: no available iPhone simulator runtime' | tee smoke/result.txt; exit 1; fi
@@ -57,7 +63,7 @@ DATA="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)"
 MARKERS="$DATA/Documents/LangVietCI"
 rm -rf "$MARKERS"
 echo "Using CI marker directory: $MARKERS"
-SIMCTL_CHILD_LANGVIET_CI_SMOKE=1 xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" --ci-smoke | tee smoke/launch.log
+SIMCTL_CHILD_LANGVIET_CI_SMOKE=1 SIMCTL_CHILD_LANGVIET_CI_HD="${LANGVIET_CI_HD:-0}" xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" --ci-smoke | tee smoke/launch.log
 start=$SECONDS
 APP_PID="$(awk -F": " '/vn.kwavkkiu.langviet:/ {print $NF}' smoke/launch.log | tail -1)"
 last_stage=""

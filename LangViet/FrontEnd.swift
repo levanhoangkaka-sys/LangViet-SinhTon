@@ -58,7 +58,7 @@ enum GameAssets {
             do {
                 guard let root=Bundle.main.resourceURL?.appendingPathComponent("Art") else{throw fail("Không tìm thấy thư mục Art.")}
                 var files=[AuditFile]();var indexDigest=SHA256()
-                for section in ["","Mobile","Environment","World"] {
+                for section in ["","Mobile","Environment","World","CombatModels","Audio"] {
                     let base=section.isEmpty ? root:root.appendingPathComponent(section)
                     let raw=try Data(contentsOf:base.appendingPathComponent("manifest.json"))
                     indexDigest.update(data:raw)
@@ -99,8 +99,7 @@ enum GameAssets {
                     if Date().timeIntervalSince(lastReport)>0.10 || checked==total {
                         lastReport=Date()
                         let ratio=Double(checked)/Double(max(1,total))
-                        let prefix=cached ? "Kiểm tra file":"Xác minh SHA-256"
-                        let text=String(format:"%@ • %.1f / %.1f MB",prefix,Double(checked)/1e6,Double(total)/1e6)
+                        let text=String(format:"Đang chuẩn bị chiến trường… %.0f%%",ratio*100)
                         let bucket=Int(ratio*10)
                         if bucket != lastBucket {lastBucket=bucket;CITrace.event("asset audit "+String(bucket*10)+"%")}
                         DispatchQueue.main.async{progress(ratio,text)}
@@ -117,22 +116,22 @@ enum GameAssets {
 
 // Responsive landscape layout. The 3D scene remains visible behind the lobby.
 final class FrontPage:UIView {
-    static let gold=rgb(0.93,0.72,0.32)
-    static let muted=rgb(0.71,0.77,0.73)
+    static let gold=rgb(0.94,0.77,0.38)
+    static let muted=rgb(0.69,0.75,0.77)
     private let gradient=CAGradientLayer()
     private var items=[(UIView,CGRect)]()
     private var fontItems=[(UILabel,CGFloat,UIFont.Weight)]()
     override init(frame:CGRect) {
         super.init(frame:frame)
         backgroundColor = .clear
-        gradient.colors=[UIColor(white:0.03,alpha:0.92).cgColor,UIColor(white:0.03,alpha:0.10).cgColor,UIColor(white:0.03,alpha:0.83).cgColor]
+        gradient.colors=[UIColor(red:0.025,green:0.045,blue:0.055,alpha:0.94).cgColor,UIColor(red:0.025,green:0.045,blue:0.055,alpha:0.04).cgColor,UIColor(red:0.025,green:0.045,blue:0.055,alpha:0.92).cgColor]
         gradient.startPoint=CGPoint(x:0,y:0.5);gradient.endPoint=CGPoint(x:1,y:0.5)
         layer.insertSublayer(gradient,at:0)
     }
     required init?(coder:NSCoder){fatalError()}
     func reset(dark:Bool=false) {
         subviews.forEach{$0.removeFromSuperview()};items.removeAll();fontItems.removeAll()
-        backgroundColor=dark ? rgb(0.035,0.065,0.06):.clear
+        backgroundColor=dark ? rgb(0.035,0.055,0.065):.clear
         gradient.opacity=dark ? 0.45:1
     }
     private func put(_ view:UIView,_ rect:CGRect) {items.append((view,rect));addSubview(view);setNeedsLayout()}
@@ -141,19 +140,22 @@ final class FrontPage:UIView {
         v.adjustsFontSizeToFitWidth=true;v.minimumScaleFactor=0.65
         fontItems.append((v,size,weight));put(v,rect);return v
     }
-    func panel(_ rect:CGRect,color:UIColor=UIColor(red:0.06,green:0.10,blue:0.09,alpha:0.86))->UIView {
-        let v=UIView();v.backgroundColor=color;v.layer.cornerRadius=7;v.layer.borderWidth=1
+    func panel(_ rect:CGRect,color:UIColor=UIColor(red:0.05,green:0.075,blue:0.085,alpha:0.84))->UIView {
+        let v=UIView();v.backgroundColor=color;v.layer.cornerRadius=10;v.layer.borderWidth=1
         v.layer.borderColor=UIColor.white.withAlphaComponent(0.13).cgColor;v.isUserInteractionEnabled=false
         put(v,rect);return v
     }
     @discardableResult func button(_ text:String,_ rect:CGRect,primary:Bool=false,action:@escaping()->Void)->UIButton {
         let b=UIButton(type:.system)
         b.setTitle(text,for:.normal);b.setTitleColor(primary ? rgb(0.08,0.10,0.07):.white,for:.normal)
-        b.backgroundColor=primary ? Self.gold:UIColor(red:0.10,green:0.15,blue:0.13,alpha:0.96)
-        b.layer.cornerRadius=5;b.layer.borderWidth=1
+        b.backgroundColor=primary ? Self.gold:UIColor(red:0.085,green:0.12,blue:0.135,alpha:0.94)
+        b.layer.cornerRadius=7;b.layer.borderWidth=1
         b.layer.borderColor=(primary ? Self.gold:UIColor.white.withAlphaComponent(0.18)).cgColor
         b.titleLabel?.numberOfLines=2;b.titleLabel?.textAlignment = .center
         b.titleLabel?.font=UIFont.systemFont(ofSize:14,weight:.heavy);b.titleLabel?.adjustsFontSizeToFitWidth=true
+        b.titleLabel?.minimumScaleFactor=0.7
+        b.accessibilityLabel=text
+        b.layer.shadowColor=UIColor.black.cgColor;b.layer.shadowOpacity=primary ? 0.25:0;b.layer.shadowRadius=8;b.layer.shadowOffset=CGSize(width:0,height:3)
         b.addAction(UIAction{_ in action()},for:.touchUpInside)
         put(b,rect);return b
     }
@@ -181,7 +183,11 @@ final class FrontPage:UIView {
         let safe=bounds.inset(by:safeAreaInsets)
         let scale=max(0.1,min(safe.width/844,safe.height/390))
         let x=safe.midX-422*scale,y=safe.midY-195*scale
-        for (v,r) in items {v.frame=CGRect(x:x+r.minX*scale,y:y+r.minY*scale,width:r.width*scale,height:r.height*scale)}
+        for (v,r) in items {
+            let minimum:CGFloat=(v is UIButton || v is UITextField) ? 44:0
+            let height=max(minimum,r.height*scale)
+            v.frame=CGRect(x:x+r.minX*scale,y:y+r.minY*scale+(r.height*scale-height)/2,width:r.width*scale,height:height)
+        }
         for (v,size,weight) in fontItems {v.font=UIFont.systemFont(ofSize:size*scale,weight:weight)}
     }
 }
@@ -208,4 +214,27 @@ func makeLobbyScene(armed:Bool)->(SCNScene,SCNNode,RealActor?) {
     let camera=SCNNode();camera.camera=SCNCamera();camera.camera?.fieldOfView=39;camera.camera?.zFar=80
     camera.position=SCNVector3(0.15,1.30,-4.2);camera.look(at:SCNVector3(0,1.05,0));root.addChildNode(camera)
     return (scene,camera,actor)
+}
+
+
+// A real in-engine armory preview uses the same model as ground loot and held weapons.
+func makeWeaponPreviewScene(index:Int)->(SCNScene,SCNNode) {
+    let scene=SCNScene();RealArt.sky(scene)
+    let root=scene.rootNode
+    let floor=SCNPlane(width:30,height:30);floor.materials=[RealArt.surface("plaster",u:12,v:12)]
+    let floorNode=SCNNode(geometry:floor);floorNode.eulerAngles.x = -.pi/2;root.addChildNode(floorNode)
+    let stage=SCNCylinder(radius:1.2,height:0.12);stage.radialSegmentCount=48;stage.materials=[RealArt.surface("wood",u:2,v:2)]
+    place(SCNNode(geometry:stage),root,0,0.06,0)
+    let pivot=SCNNode();place(pivot,root,0,0.84,0)
+    let weapon=WeaponArt.node(index);weapon.eulerAngles.y = .pi/2;pivot.addChildNode(weapon)
+    pivot.runAction(.repeatForever(.rotateBy(x:0,y:CGFloat.pi*2,z:0,duration:22)))
+    let ambient=SCNNode();ambient.light=SCNLight();ambient.light?.type = .ambient;ambient.light?.intensity=420
+    root.addChildNode(ambient)
+    let key=SCNNode();key.light=SCNLight();key.light?.type = .directional;key.light?.intensity=1050;key.light?.color=rgb(1,0.93,0.80)
+    key.eulerAngles=SCNVector3(-0.7,-0.8,0);key.light?.castsShadow=RealArt.enhanced;root.addChildNode(key)
+    let rim=SCNNode();rim.light=SCNLight();rim.light?.type = .directional;rim.light?.intensity=400;rim.light?.color=rgb(0.60,0.78,1)
+    rim.eulerAngles=SCNVector3(-0.35,2.1,0);root.addChildNode(rim)
+    let camera=SCNNode();camera.camera=SCNCamera();camera.camera?.fieldOfView=35;camera.camera?.zFar=65
+    camera.position=SCNVector3(-0.5,1.35,-3.1);camera.look(at:SCNVector3(0,0.85,0));root.addChildNode(camera)
+    return (scene,camera)
 }
