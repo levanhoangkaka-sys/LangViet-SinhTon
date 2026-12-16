@@ -1,0 +1,37 @@
+name: Resolve free asset download redirects
+on:
+  push:
+    branches: [assets-collection-20261216]
+    paths: ['.github/workflows/assets-redirect-probe.yml']
+permissions: {contents: read}
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import urllib.request,urllib.parse,http.cookiejar,re,html,json
+          o=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          def get(u,data=None,headers={}):return o.open(urllib.request.Request(u,data=data,headers={'User-Agent':'LangVietAssets/1.0',**headers}),timeout=40).read().decode()
+          for slug in ['impact-sounds','interface-sounds','ui-pack','particle-pack']:
+              s=html.unescape(get('https://kenney.nl/assets/'+slug))
+              links=re.findall(r'href=["\']([^"\']+)["\']',s)
+              print('KENNEY',slug,[x for x in links if 'zip' in x])
+          for slug in ['universal-animation-library','universal-animation-library-2']:
+              page='https://quaternius.itch.io/'+slug;s=get(page)
+              tok=re.search(r'<meta[^>]*name="csrf_token"[^>]*(?:value|content)="([^"]+)"',s).group(1)
+              r=json.loads(get(page+'/download_url',urllib.parse.urlencode({'csrf_token':tok}).encode(),{'Referer':page,'X-Requested-With':'XMLHttpRequest'}))
+              u=r['url'];s=get(u)
+              uid=re.search(r'data-upload_id="(\d+)"',s).group(1)
+              tok=re.search(r'<meta[^>]*name="csrf_token"[^>]*(?:value|content)="([^"]+)"',s).group(1)
+              init=re.search(r'init_GameDownload\(.{0,100}?,\s*(\{.*?\})\);',s)
+              print('ITCH_INIT',slug,init.group(1)[:3500] if init else 'none')
+              for use_key in [False,True]:
+                  data={'csrf_token':tok}
+                  if use_key:data['key']=u.rsplit('/',1)[-1]
+                  r=json.loads(get(page+'/file/'+uid,urllib.parse.urlencode(data).encode(),{'Referer':u,'X-Requested-With':'XMLHttpRequest'}))
+                  print('ITCH_FILE',slug,use_key,r)
+          s=get('https://opengameart.org/content/the-free-firearm-sound-library')
+          print('FIREARM_FILES',re.findall(r'href=["\']([^"\']+)["\']',s[s.find('field-name-field-art-files'):])[:15])
+          PY
