@@ -83,7 +83,10 @@ private enum VillageFurniture {
 
 extension Battle {
     private var nearestDoor:WorldDoor? {
-        doors.filter{($0.center-player.p).length<2.6}.min{($0.center-player.p).length<($1.center-player.p).length}
+        doors.filter{door in
+            let q=door.center-player.p,d=q.length
+            return d<2.6 && (d<0.2 || visibleDistance(player.p,q.normalized,d)>=d-0.22)
+        }.min{($0.center-player.p).length<($1.center-player.p).length}
     }
     var interactionText:String {
         guard let door=nearestDoor else{return ""}
@@ -98,7 +101,8 @@ extension Battle {
     // Called only by CI; exercises both collision states and the close guard.
     func testDoorFlow()->Bool {
         guard let door=doors.first,door.isOpen else{return false}
-        guard door.toggle(occupied:[],animated:false),!door.isOpen,door.collider != nil,door.blocks(door.center,0.43) else{return false}
+        guard door.toggle(occupied:[],animated:false),!door.isOpen,let collision=door.collider,door.blocks(door.center,0.43),
+              let distance=collision.ray(door.center+P(x:0,z:2),P(x:0,z:-1),4),distance<2.1 else{return false}
         guard door.toggle(occupied:[],animated:false),door.isOpen,door.collider==nil,!door.blocks(door.center,0.43) else{return false}
         guard !door.toggle(occupied:[door.center],animated:false),door.isOpen else{return false}
         return true
@@ -121,8 +125,8 @@ extension Battle {
         }
         world.addChildNode(finished);scenery.append(finished)
     }
-    private func furnish(_ key:String,fallback:String,x:Float,z:Float,yaw:Float=0) {
-        let n=RealArt.prop(key) ?? VillageFurniture.node(fallback)
+    private func furnish(_ key:String?,fallback:String,x:Float,z:Float,yaw:Float=0) {
+        let n=key.flatMap{RealArt.prop($0)} ?? VillageFurniture.node(fallback)
         n.eulerAngles.y=yaw;place(n,world,x,0.075,z)
         let b=n.boundingBox
         let w=max(0.4,b.max.x-b.min.x),l=max(0.35,b.max.z-b.min.z),h=max(0.4,b.max.y-b.min.y)
@@ -287,7 +291,9 @@ extension Battle {
             for side:Float in [-1,1] {
                 let a=w/2
                 let points=[SCNVector3(-a,0,0),SCNVector3(a,0,0),SCNVector3(0,1.42,0)]
-                let g=SCNGeometry(sources:[SCNGeometrySource(vertices:points),SCNGeometrySource(textureCoordinates:[CGPoint(x:0,y:0),CGPoint(x:3,y:0),CGPoint(x:1.5,y:1)])],elements:[SCNGeometryElement(indices:[Int32(0),1,2],primitiveType:.triangles)])
+                let normals=Array(repeating:SCNVector3(0,0,side),count:3)
+                let indices:[Int32]=side>0 ? [0,1,2]:[0,2,1]
+                let g=SCNGeometry(sources:[SCNGeometrySource(vertices:points),SCNGeometrySource(normals:normals),SCNGeometrySource(textureCoordinates:[CGPoint(x:0,y:0),CGPoint(x:3,y:0),CGPoint(x:1.5,y:1)])],elements:[SCNGeometryElement(indices:indices,primitiveType:.triangles)])
                 let m=RealArt.surface(material).copy() as! SCNMaterial;m.isDoubleSided=true;g.materials=[m]
                 place(SCNNode(geometry:g),world,x,h,z+side*l/2)
             }
@@ -305,9 +311,9 @@ extension Battle {
         if large && variant%3==0 {
             furnish("furniture_sofa",fallback:"bed",x:x-w*0.29,z:back+1.13)
         } else {
-            furnish("missing_bed",fallback:"bed",x:x-w*0.29,z:back+1.18)
+            furnish(nil,fallback:"bed",x:x-w*0.29,z:back+1.18)
         }
-        furnish("missing_cabinet",fallback:"cabinet",x:x+w*0.30,z:back+0.38)
+        furnish(nil,fallback:"cabinet",x:x+w*0.30,z:back+0.38)
         if large && variant%2==0 {
             furnish("furniture_table",fallback:"table",x:x+w*0.26,z:z+0.30)
         }
