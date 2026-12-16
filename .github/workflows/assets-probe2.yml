@@ -1,0 +1,43 @@
+name: Inspect asset catalog and free downloads
+on:
+  push:
+    branches: [assets-collection-20261216]
+    paths: ['.github/workflows/assets-probe2.yml']
+permissions: {contents: read}
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import json,re,urllib.request,urllib.parse,http.cookiejar
+          cj=http.cookiejar.CookieJar()
+          o=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+          o.addheaders=[('User-Agent','Mozilla/5.0 LangVietAssets/1.0')]
+          def get(u,data=None): return o.open(urllib.request.Request(u,data=data),timeout=55).read().decode()
+          j=json.loads(get('https://tevy.dev/models.json'))
+          arr=j if isinstance(j,list) else j.get('models',j.get('assets',[]))
+          print('TEVY_ROOT',type(j).__name__,list(j)[:8] if isinstance(j,dict) else len(j))
+          pattern=r'(?i)rifle|pistol|shotgun|sniper|scope|suppressor|ammo|bullet|magazine|grenade|backpack|tactical|helmet|vest|armor|bandage|first.aid|medkit|cargo.plane|transport.plane|parachute|sedan|pickup.truck|jeep|suv|motorcycle|scooter|rural.house|farmhouse|village|wooden.door|metal.door|interior|bamboo|banana.plant|grass.clump|boulder|road.straight|road.curve'
+          for m in arr:
+              if re.search(pattern,m['slug']+' '+m['name']) and not m.get('deprecated'):
+                  print('MODEL',m['slug'],m['name'],m['category'],m.get('parts'),m.get('animations'),sum(f['bytes'] for f in m['files']))
+          for u in ['https://quaternius.itch.io/universal-animation-library','https://quaternius.itch.io/universal-animation-library-2','https://kenney.nl/assets/impact-sounds','https://kenney.nl/assets/ui-pack']:
+              try:
+                  s=get(u)
+                  print('PAGE',u,'LEN',len(s),'TITLE',re.findall('<title>(.*?)</title>',s))
+                  print('ZIPS',re.findall(r'https?[^"<> ]+\\.zip',s)[:5])
+                  if '.itch.io' not in u: continue
+                  token=re.search(r'<meta[^>]*name="csrf_token"[^>]*(?:value|content)="([^"]+)"',s)
+                  if not token: print('TOKEN_NOT_FOUND');continue
+                  d=urllib.parse.urlencode({'csrf_token':token.group(1)}).encode()
+                  req=urllib.request.Request(u+'/download_url',data=d,headers={'Referer':u,'X-Requested-With':'XMLHttpRequest'})
+                  resp=json.loads(o.open(req,timeout=55).read())
+                  print('FREE_URL_STATUS',bool(resp.get('url')),resp.get('errors'))
+                  if resp.get('url'):
+                      s2=get(resp['url'])
+                      print('UPLOADS',re.findall(r'.{0,100}data-upload_id.{0,250}',s2))
+                      print('SCRIPT_HINTS',re.findall(r'.{0,40}(?:game_id|game_download|download_url|csrf_token|upload_list).{0,200}',s2)[-12:])
+              except Exception as e: print('ERROR',u,str(e))
+          PY
