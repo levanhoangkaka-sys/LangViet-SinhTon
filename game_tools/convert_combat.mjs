@@ -50,6 +50,24 @@ function safeSource(s){
  credits.add(source.required_credit || source.author+' — '+source.source+' — '+source.license);
  return {r,source};
 }
+function makeTangents(position,normal,uv,ids){
+ const a=Array.from({length:position.getCount()},()=>vec3.create()),b=Array.from({length:position.getCount()},()=>vec3.create());
+ if(uv)for(let k=0;k<ids.length;k+=3){
+  const ns=ids.slice(k,k+3),p=ns.map(i=>position.getElement(i,[])),t=ns.map(i=>uv.getElement(i,[]));
+  const e1=vec3.subtract(vec3.create(),p[1],p[0]),e2=vec3.subtract(vec3.create(),p[2],p[0]);
+  const s1=t[1][0]-t[0][0],s2=t[2][0]-t[0][0],t1=t[1][1]-t[0][1],t2=t[2][1]-t[0][1],den=s1*t2-s2*t1;
+  if(Math.abs(den)<1e-10)continue;
+  const sd=vec3.scale(vec3.create(),vec3.subtract(vec3.create(),vec3.scale(vec3.create(),e1,t2),vec3.scale(vec3.create(),e2,t1)),1/den);
+  const td=vec3.scale(vec3.create(),vec3.subtract(vec3.create(),vec3.scale(vec3.create(),e2,s1),vec3.scale(vec3.create(),e1,s2)),1/den);
+  for(const i of ns){vec3.add(a[i],a[i],sd);vec3.add(b[i],b[i],td);}
+ }
+ return a.map((v,i)=>{
+  const n=normal.getElement(i,[]);vec3.scaleAndAdd(v,v,n,-vec3.dot(n,v));
+  if(vec3.length(v)<1e-8)vec3.cross(v,Math.abs(n[1])<.9?[0,1,0]:[1,0,0],n);
+  vec3.normalize(v,v);const handed=vec3.dot(vec3.cross(vec3.create(),n,v),b[i])<0?-1:1;
+  return [v[0],v[1],v[2],handed];
+ });
+}
 for(const spec of specs){
  const input=join(collection,spec.path);
  if(!existsSync(input)){if(spec.required)throw new Error('Required real model missing: '+spec.path);continue;}
@@ -57,12 +75,13 @@ for(const spec of specs){
  await doc.transform(dequantize());
  const folder=join(out,spec.key);mkdirSync(folder,{recursive:true});
  const positions=[],normals=[],uvs=[],tangents=[],materials=[],matIndex=new Map(),indices=[];
+ let mirroredNodes=0;
  const scene=doc.getRoot().getDefaultScene()??doc.getRoot().listScenes()[0];
  if(!scene)throw new Error('Scene missing '+spec.path);
  const nodes=[];scene.traverse(n=>{if(n.getMesh())nodes.push(n);});
  for(const node of nodes){
   if(node.getSkin())throw new Error('Static importer refuses skinned data '+spec.path);
-  const m=node.getWorldMatrix(),nm=mat3.create();if(!mat3.normalFromMat4(nm,m))throw new Error('Singular node matrix');
+  const m=node.getWorldMatrix(),nm=mat3.create(),linear=mat3.fromMat4(mat3.create(),m),det=mat3.determinant(linear);if(!mat3.normalFromMat4(nm,m)||Math.abs(det)<1e-9)throw new Error('Singular node matrix');if(det<0)mirroredNodes++;
   for(const prim of node.getMesh().listPrimitives()){
    if(prim.getMode()!==4)throw new Error('Only triangle primitives supported');
    const p=prim.getAttribute('POSITION'),n=prim.getAttribute('NORMAL'),uv=prim.getAttribute('TEXCOORD_0'),tan=prim.getAttribute('TANGENT');
@@ -70,16 +89,19 @@ for(const spec of specs){
    const material=prim.getMaterial();
    let mi=matIndex.get(material);if(mi===undefined){mi=materials.length;matIndex.set(material,mi);materials.push(material);indices.push([]);}
    const offset=positions.length/3;
+   const accessor=prim.getIndices(),ids=accessor?Array.from(accessor.getArray()):Array.from({length:p.getCount()},(_,i)=>i);
+   if(ids.length%3)throw new Error('Nontriangle index count');
+   const fallback=tan?null:makeTangents(p,n,uv,ids);
    for(let i=0;i<p.getCount();i++){
     const v=p.getElement(i,[]),vn=n.getElement(i,[]),vp=vec3.transformMat4(vec3.create(),v,m),normal=vec3.normalize(vec3.create(),vec3.transformMat3(vec3.create(),vn,nm));
     positions.push(...vp);normals.push(...normal);
     const st=uv?uv.getElement(i,[]):[0,0];uvs.push(st[0],st[1]);
-    const t=tan?tan.getElement(i,[]):[1,0,0,1],tv=vec3.normalize(vec3.create(),vec3.transformMat3(vec3.create(),t,nm));
-    tangents.push(tv[0],tv[1],tv[2],t[3]);
+    const t=tan?tan.getElement(i,[]):fallback[i],tv=vec3.transformMat3(vec3.create(),t,linear);
+    vec3.scaleAndAdd(tv,tv,normal,-vec3.dot(tv,normal));vec3.normalize(tv,tv);
+    tangents.push(tv[0],tv[1],tv[2],t[3]*(det<0?-1:1));
    }
-   const accessor=prim.getIndices(),ids=accessor?Array.from(accessor.getArray()):Array.from({length:p.getCount()},(_,i)=>i);
-   if(ids.length%3)throw new Error('Nontriangle index count');
-   indices[mi].push(...ids.map(i=>i+offset));
+   if(det<0)for(let i=0;i<ids.length;i+=3){const swap=ids[i+1];ids[i+1]=ids[i+2];ids[i+2]=swap;}
+   for(const i of ids)indices[mi].push(i+offset);
   }
  }
  if(!positions.length||positions.length/3>85000||indices.flat().length/3>140000||materials.length>24)throw new Error('Native mobile model budget exceeded '+spec.key);
@@ -97,6 +119,7 @@ for(const spec of specs){
   else if(spec.type==='scope'){positions[i]=z-cz;positions[i+1]=y-min[1];positions[i+2]=-(x-cx);const nx=normals[i],tx=tangents[(i/3)*4];normals[i]=normals[i+2];normals[i+2]=-nx;tangents[(i/3)*4]=tangents[(i/3)*4+2];tangents[(i/3)*4+2]=-tx;}
   else {positions[i]=x-cx;positions[i+1]=y-min[1];positions[i+2]=z-cz;}
  }
+ if(![...positions,...normals,...uvs,...tangents].every(Number.isFinite))throw new Error('Nonfinite native vertex payload');
  const vertexData=[];
  for(let i=0;i<positions.length;i+=3)vertexData.push(...positions.slice(i,i+3),...normals.slice(i,i+3));
  write(join(folder,'idle0.bin'),floatBytes(vertexData));write(join(folder,'uv.bin'),floatBytes(uvs));write(join(folder,'tangents.bin'),floatBytes(tangents));
@@ -131,7 +154,7 @@ for(const spec of specs){
  }finally{rmSync(scratch,{recursive:true,force:true});}
  const meta={version:1,vertexCount:positions.length/3,triangles:indices.reduce((v,a)=>v+a.length/3,0),materials:mats,tangents:'tangents.bin',clips:{idle:{duration:1,frames:['idle0.bin']}}};
  write(join(folder,'mesh.json'),Buffer.from(JSON.stringify(meta)));
- reports.push({key:spec.key,path:spec.path,sourceSha256:provenance.r.sha256,source:provenance.source.source,license:provenance.source.license,sourceBounds:{min,max,size},vertexCount:meta.vertexCount,triangles:meta.triangles,materialCount:mats.length,nativeTransform:spec.type==='weapon'?'uniform scale; +Z to -Z; grip-centered':spec.type==='scope'?'long axis X to -Z; centered; base Y=0':'center X/Z; base Y=0',textureLimit:1024});
+ reports.push({key:spec.key,path:spec.path,sourceSha256:provenance.r.sha256,source:provenance.source.source,license:provenance.source.license,sourceBounds:{min,max,size},vertexCount:meta.vertexCount,triangles:meta.triangles,materialCount:mats.length,mirroredNodes,nativeTransform:spec.type==='weapon'?'uniform scale; +Z to -Z; grip-centered':spec.type==='scope'?'long axis X to -Z; centered; base Y=0':'center X/Z; base Y=0',textureLimit:1024});
  console.log('NATIVE_MODEL',spec.key,meta.vertexCount,meta.triangles,mats.length);
 }
 if(reports.filter(r=>['rifle','pistol','shotgun','medkit'].includes(r.key)).length!==4)throw new Error('Required native combat models not produced');
