@@ -1,0 +1,80 @@
+name: Complete remaining CC0 audio and particle collection
+on:
+  workflow_dispatch:
+  push:
+    branches: [assets-collection-20261216]
+    paths: ['.github/workflows/complete-cc0-assets.yml', 'asset_completion/**']
+permissions: {contents: read}
+concurrency:
+  group: langviet-complete-cc0-assets
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Restore the already verified real asset ZIP
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 "https://github.com/levanhoangkaka-sys/LangViet-SinhTon/releases/download/assets-20261216-r2/LangViet-SinhTon-Free-Assets-20261216.zip" -o seed.zip
+          echo "6fe0d81f6a180611247b87f75b27393d6247e4f01f7cca0eda078db298ac164f  seed.zip" | sha256sum -c -
+          unzip -q seed.zip -d work_assets
+          rm seed.zip
+          python3 -m pip install --disable-pip-version-check Pillow
+          if ! command -v 7z >/dev/null; then sudo apt-get update; sudo apt-get install -y p7zip-full; fi
+      - name: Complete remaining licensed audio and particle downloads
+        run: python3 asset_completion/fill.py "$PWD/work_assets/LangViet-SinhTon-Free-Assets-20261216"
+      - name: Install free glTF tools
+        run: npm install --prefix "$RUNNER_TEMP/asset-io" --no-audit --no-fund @gltf-transform/core@4.5.1 @gltf-transform/extensions@4.5.1 @gltf-transform/functions@4.5.1 meshoptimizer gltf-validator@2.0.0-dev.3.10
+      - name: Decode model geometry and validate glTF
+        run: |
+          cp asset_extensions/validate.mjs "$RUNNER_TEMP/asset-io/validate.mjs"
+          node "$RUNNER_TEMP/asset-io/validate.mjs" "$PWD/work_assets/LangViet-SinhTon-Free-Assets-20261216"
+      - name: Package and verify one final ZIP
+        run: python3 asset_extensions/package.py "$PWD/work_assets/LangViet-SinhTon-Free-Assets-20261216" "$PWD/dist/LangViet-SinhTon-Free-Assets-20261216.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LangViet-SinhTon-Free-Assets-Completed
+          path: dist/LangViet-SinhTon-Free-Assets-20261216.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: completed-asset-reports
+          path: |
+            work_assets/LangViet-SinhTon-Free-Assets-20261216/00_docs/
+            dist/release-summary.json
+          retention-days: 14
+          if-no-files-found: ignore
+  publish:
+    needs: collect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {contents: write}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: LangViet-SinhTon-Free-Assets-Completed, path: dist}
+      - uses: actions/download-artifact@v4
+        with: {name: completed-asset-reports, path: reports}
+      - name: Publish one verified ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          p=Path('dist/LangViet-SinhTon-Free-Assets-20261216.zip')
+          j=json.loads(next(Path('reports').rglob('release-summary.json')).read_text())
+          assert hashlib.sha256(p.read_bytes()).hexdigest()==j['zip_sha256']
+          notes=f"Bộ tài nguyên thực tế, miễn phí, cho Làng Việt Sinh Tồn.\n\n{p.stat().st_size:,} bytes; {j['glb_files']} GLB; {j['rigged_glb_files']} GLB có rig; {j['unique_animation_names']} tên animation.\n\nCó nhân vật mặc định nam/nữ, skin tách riêng, súng/phụ kiện, xe, nhà/nội thất, cảnh làng mẫu 96 m, PBR, âm thanh và UI/VFX tải được. Xem 00_docs/coverage.json và download-failures.json để biết phạm vi thực tế. Nguồn, CC0/CC BY/MIT, credits và checksum nằm trong ZIP.\n\nĐã kiểm tra ZIP, decode geometry và glTF validator. Chưa benchmark iPhone; chưa phải game hoàn chỉnh. Một số GLB cần KTX2/meshopt.\n\nSHA-256: "+j['zip_sha256']+"\n"
+          Path('notes.md').write_text(notes)
+          PY
+          gh release create "assets-20261216-r3" "dist/LangViet-SinhTon-Free-Assets-20261216.zip" --target "${{ github.sha }}" --title "Làng Việt Sinh Tồn — Bộ tài nguyên miễn phí, bản kiểm tra 3" --notes-file notes.md --prerelease
