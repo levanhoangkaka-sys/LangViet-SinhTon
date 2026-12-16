@@ -1,0 +1,60 @@
+name: Publish tested v0.5.2 direct IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v052-ipa.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: langviet-release-v052
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm original build passed
+        run: |
+          set -euo pipefail
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/49729660636 --jq '.conclusion' | grep -Fx success
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/49729660636 --jq '.head_sha' | grep -Fx '586ed6734c58fbd2a573254e7439da31e3229cb4'
+      - uses: actions/download-artifact@v4
+        with:
+          name: LangViet-WorldHD-v0.5.2-simulator-tested-unsigned
+          run-id: 49729660636
+          github-token: ${{ github.token }}
+          path: ipa-release
+      - name: Verify actual IPA
+        run: |
+          set -euo pipefail
+          cd ipa-release
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile, plistlib
+          files=list(Path('.').glob('*.ipa'))
+          assert len(files)==1, files
+          p=files[0]
+          assert 700_000_000 <= p.stat().st_size < 2_147_483_648
+          with zipfile.ZipFile(p) as z:
+              info=plistlib.loads(z.read('Payload/LangViet.app/Info.plist'))
+              assert info['CFBundleShortVersionString']=='0.5.2', info
+              assert 'Payload/LangViet.app/LangViet' in z.namelist()
+              assert z.testzip() is None
+          dst=Path('LangViet-WorldHD-v0.5.2-unsigned.ipa')
+          if p!=dst: p.rename(dst)
+          print(dst, dst.stat().st_size, 'bytes')
+          PY
+          sha256sum LangViet-WorldHD-v0.5.2-unsigned.ipa > LangViet-WorldHD-v0.5.2-unsigned.ipa.sha256
+      - name: Publish standalone unsigned IPA
+        run: |
+          set -euo pipefail
+          if ! gh release view v0.5.2 >/dev/null 2>&1; then
+            gh release create v0.5.2 --target '586ed6734c58fbd2a573254e7439da31e3229cb4' --prerelease --title 'Lang Viet World HD v0.5.2' --notes 'Original successful CI run 49729660636; full local-flow simulator smoke test passed. Unsigned IPA for manual signing. Physical iPhone performance not yet verified. Offline AI opponents.'
+          fi
+          gh release upload v0.5.2 ipa-release/LangViet-WorldHD-v0.5.2-unsigned.ipa ipa-release/LangViet-WorldHD-v0.5.2-unsigned.ipa.sha256 --clobber
+          gh release view v0.5.2 --json assets --jq '.assets[] | [.name,.size,.url] | @tsv'
