@@ -81,6 +81,7 @@ enum GameAssets {
                 let cached=UserDefaults.standard.string(forKey:"langviet.verified.assets")==fingerprint
                 var checked:Int64=0
                 var lastReport=Date.distantPast
+                var lastBucket = -1
                 for file in files {
                     try autoreleasepool {
                         let attributes=try FileManager.default.attributesOfItem(atPath:file.url.path)
@@ -100,6 +101,8 @@ enum GameAssets {
                         let ratio=Double(checked)/Double(max(1,total))
                         let prefix=cached ? "Kiểm tra file":"Xác minh SHA-256"
                         let text=String(format:"%@ • %.1f / %.1f MB",prefix,Double(checked)/1e6,Double(total)/1e6)
+                        let bucket=Int(ratio*10)
+                        if bucket != lastBucket {lastBucket=bucket;CITrace.event("asset audit "+String(bucket*10)+"%")}
                         DispatchQueue.main.async{progress(ratio,text)}
                     }
                 }

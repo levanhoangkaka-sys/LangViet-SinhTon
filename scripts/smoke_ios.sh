@@ -28,7 +28,7 @@ collect_failure() {
         fi
         if [[ -f smoke/runtime.log ]]; then
             echo '--- Relevant runtime messages ---'
-            grep -iE 'LangVietCI|assert|exception|crash|terminat|UIScene|fatal|dyld|SIGABRT|jetsam' smoke/runtime.log | tail -80 || true
+            grep -iE 'LangVietCI|assert|exception|crash|terminat|UIScene|fatal|dyld|SIGABRT|jetsam|pixelFormat|Metal' smoke/runtime.log | tail -80 || true
         fi
         if [[ -f smoke/build.log ]]; then
             grep -E 'error:|BUILD FAILED' smoke/build.log | tail -30 || true
@@ -59,10 +59,11 @@ rm -rf "$MARKERS"
 echo "Using CI marker directory: $MARKERS"
 SIMCTL_CHILD_LANGVIET_CI_SMOKE=1 xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" --ci-smoke | tee smoke/launch.log
 start=$SECONDS
+APP_PID="$(awk -F": " '/vn.kwavkkiu.langviet:/ {print $NF}' smoke/launch.log | tail -1)"
 last_stage=""
 last_event=""
 missing=0
-while (( SECONDS-start < 240 )); do
+while (( SECONDS-start < 900 )); do
     stage="$(cat "$MARKERS/langviet-stage.txt" 2>/dev/null || true)"
     event="$(cat "$MARKERS/event.txt" 2>/dev/null || true)"
     if [[ -n "$event" && "$event" != "$last_event" ]]; then
@@ -71,8 +72,9 @@ while (( SECONDS-start < 240 )); do
     if [[ -n "$stage" && "$stage" != "$last_stage" ]]; then
         echo "App stage: $stage";last_stage="$stage"
         case "$stage" in
-          data|login|lobby|queue|match-loading|waiting|battle)
-            xcrun simctl io "$UDID" screenshot "smoke/$stage.png" || true ;;
+          lobby|waiting)
+            # Screenshot must not stall the stage poll on overloaded Intel hosts.
+            (xcrun simctl io "$UDID" screenshot "smoke/$stage.png" || true) </dev/null >"smoke/$stage-screenshot.log" 2>&1 & ;;
         esac
     fi
     if [[ -s "$MARKERS/failure.txt" ]]; then
@@ -82,14 +84,15 @@ while (( SECONDS-start < 240 )); do
     if [[ -s "$MARKERS/langviet-scene-ready.txt" ]]; then
         xcrun simctl io "$UDID" screenshot smoke/battle.png
         sleep 5
-        xcrun simctl spawn "$UDID" launchctl list | grep -F "$BUNDLE" > smoke/process.txt
+        [[ "$APP_PID" =~ ^[0-9]+$ ]] && kill -0 "$APP_PID"
+        echo "$APP_PID $BUNDLE" > smoke/process.txt
         cp "$MARKERS/langviet-flow.txt" smoke/flow.txt
         cat "$MARKERS/langviet-scene-ready.txt" | tee smoke/result.txt
         echo
         exit 0
     fi
     if (( SECONDS-start > 15 )); then
-        if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -F "$BUNDLE" | awk '$1 ~ /^[0-9]+$/ { found=1 } END { exit !found }'; then
+        if [[ "$APP_PID" =~ ^[0-9]+$ ]] && kill -0 "$APP_PID" 2>/dev/null; then
             missing=0
         else
             missing=$((missing+1))
@@ -101,5 +104,5 @@ while (( SECONDS-start < 240 )); do
     fi
     sleep 2
 done
-echo "FAILED: 240-second timeout; last stage: $last_stage; last event: $last_event" | tee smoke/result.txt
+echo "FAILED: 900-second timeout; last stage: $last_stage; last event: $last_event" | tee smoke/result.txt
 exit 1

@@ -192,7 +192,7 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
         _=menu.label(mode.subtitle,rect(610,220,204,24),size:12,color:FrontPage.muted)
         menu.button(mode.title+"  ›",rect(610,247,204,29)){[weak self] in self?.showModes()}
         menu.button("TÌM TRẬN",rect(600,294,224,64),primary:true){[weak self] in self?.beginQueue()}
-        _=menu.label("v0.5.1  •  \(String(format:"%.2f",Double(totalBytes)/1e9)) GB dữ liệu",rect(20,354,260,22),size:10,color:FrontPage.muted)
+        _=menu.label("v0.5.2  •  \(String(format:"%.2f",Double(totalBytes)/1e9)) GB dữ liệu",rect(20,354,260,22),size:10,color:FrontPage.muted)
         if smoke {DispatchQueue.main.asyncAfter(deadline:.now()+2.8){[weak self] in guard let self=self,self.stage == .lobby else{return};self.beginQueue()}}
     }
     private func showModes() {
@@ -340,15 +340,15 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
         guard let g=game else{return}
         g.step(dt:dt,move:hud.movement,firing:hud.firing,sprint:hud.sprinting,aim:hud.aiming)
         if link.timestamp-lastHUD>=1.0/15.0 {hud.refresh(g);lastHUD=link.timestamp}
-        if !smokeWritten && g.elapsed>=3 {
+        if !smokeWritten && g.elapsed>=5 && (!smoke || g.streamedWorld.fullMaterialCount>=5) {
             smokeWritten=true;stamp("running")
             if smoke {
-                guard g.ammoInMag>0,g.streamedWorld.count==144 else {CITrace.fail("Loot reload/world test failed");preconditionFailure("Loot reload/world test failed")}
+                guard g.ammoInMag>0,g.streamedWorld.count==144,g.streamedWorld.fullMaterialCount>=5 else {CITrace.fail("Loot reload/world test failed");preconditionFailure("Loot reload/world test failed")}
                 let expected=["data","login","lobby","queue","match-loading","waiting","battle","running"]
                 guard trace==expected else {CITrace.fail("Unexpected front-end flow: "+trace.joined(separator:","));preconditionFailure("Unexpected front-end flow")}
-                CITrace.write("langviet-scene-ready.txt","full local flow passed; 144 world chunks; loot flow passed; rendered and simulated 3 seconds")
+                CITrace.write("langviet-scene-ready.txt","full local flow passed; 144 world chunks; 5 HD materials loaded; loot flow passed; rendered and simulated 5 seconds")
             }
         }
-        if g.result != nil {showResults(g)}
+        if g.result != nil {if smoke && !smokeWritten {CITrace.fail("Match ended before verified material streaming")};showResults(g)}
     }
 }

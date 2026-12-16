@@ -1,6 +1,8 @@
 import UIKit
 import SceneKit
 import ImageIO
+import Metal
+import MetalKit
 import simd
 
 // Read only pre-baked, validated geometry. No GLTF runtime parser, skinner,
@@ -158,8 +160,37 @@ enum RealArt {
         let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
             kCGImageSourceThumbnailMaxPixelSize:maxSize,
             kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceShouldCacheImmediately:true]
-        guard let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return nil}
-        return UIImage(cgImage:cg)
+        guard let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary),
+              let safe=rgbaImage(cg) else{return nil}
+        return UIImage(cgImage:safe)
+    }
+    // SceneKit's implicit grayscale upload selected R8Unorm_sRGB (11)
+    // and aborted on the Intel simulator. Never pass single-channel images
+    // to the material system. RGB/normal/specular keep their full source detail.
+    private static func rgbaImage(_ source:CGImage)->CGImage? {
+        guard let space=CGColorSpace(name:CGColorSpace.sRGB) else{return nil}
+        let w=source.width,h=source.height
+        guard w>0,h>0,w<=8192,h<=8192 else{return nil}
+        let bitmap=CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:space,bitmapInfo:bitmap) else{return nil}
+        ctx.interpolationQuality = .none
+        ctx.draw(source,in:CGRect(x:0,y:0,width:w,height:h))
+        guard let output=ctx.makeImage(),output.bitsPerPixel==32,output.colorSpace?.model == .rgb else{return nil}
+        return output
+    }
+    private static let metalDevice=MTLCreateSystemDefaultDevice()
+    static func linearTexture(_ url:URL,maxSize:Int)->MTLTexture? {
+        guard let device=metalDevice,let image=decodeImage(url,maxSize:maxSize)?.cgImage else{return nil}
+        // Use an explicit four-channel, linear data texture for scalar maps
+        // and normal maps. No device-dependent grayscale/sRGB inference.
+        let loader=MTKTextureLoader(device:device)
+        do {
+            let texture=try loader.newTexture(cgImage:image,options:[.SRGB:false,.generateMipmaps:true,.textureUsage:NSNumber(value:MTLTextureUsage.shaderRead.rawValue)])
+            guard texture.pixelFormat == .rgba8Unorm || texture.pixelFormat == .bgra8Unorm else {
+                NSLog("LangViet texture format refused: %@",String(texture.pixelFormat.rawValue));return nil
+            }
+            return texture
+        } catch {NSLog("LangViet data texture failed: %@",error.localizedDescription);return nil}
     }
     static func image(_ name:String)->UIImage? {
         if let i=images[name] {return i}
@@ -258,6 +289,7 @@ final class WorldTile {
     let x:Int,z:Int;let node=SCNNode();let material=SCNMaterial()
     let folder:URL;let preview:UIImage?
     var level=0
+    var materialReady=false
     var center:P { P(x:Float(x*64-352),z:Float(z*64-352)) }
     init(x:Int,z:Int,base:URL) {
         self.x=x;self.z=z
@@ -291,7 +323,7 @@ final class WorldTile {
     func downgrade() {
         material.diffuse.contents=preview as Any? ?? rgb(0.32,0.43,0.22)
         material.normal.contents=nil;material.specular.contents=nil
-        material.lightingModel = .lambert;level=0
+        material.lightingModel = .lambert;level=0;materialReady=false
     }
 }
 final class StreamedWorld {
@@ -315,18 +347,18 @@ final class StreamedWorld {
         center=p
         nextUpdate-=dt;guard nextUpdate<=0 else{return};nextUpdate=0.23
         let sorted=tiles.sorted{($0.center-p).length<($1.center-p).length}
-        let near=Array(sorted.prefix(RealArt.enhanced ? 5:5))
+        let near=Array(sorted.prefix(5))
         for t in tiles where t.level>0 {
             if !near.contains(where:{$0 === t}) || (t.level==2 && t !== near.first) {t.downgrade()}
         }
-        guard !busy,let t=near.first(where:{$0.level==0 || ($0.level==1 && RealArt.enhanced && $0 === near.first)}) else{return}
+        guard !busy,let t=near.first(where:{$0.level==0 || !$0.materialReady || ($0.level==1 && RealArt.enhanced && $0 === near.first)}) else{return}
         let level=RealArt.enhanced && t === near.first ? 2:1
         let hi=RealArt.enhanced;let folder=t.folder;busy=true
         io.async{[weak self,weak t] in
-            let data=autoreleasepool{() -> (UIImage?,UIImage?,UIImage?) in
+            let data=autoreleasepool{() -> (UIImage?,MTLTexture?,MTLTexture?) in
                 let color=RealArt.decodeImage(folder.appendingPathComponent("color.jpg"),maxSize:level==2 ? 4096:(hi ? 2048:1024))
-                let normal=RealArt.decodeImage(folder.appendingPathComponent("normal.jpg"),maxSize:level==2 ? 2048:(hi ? 1024:512))
-                let spec=RealArt.decodeImage(folder.appendingPathComponent("spec.jpg"),maxSize:512)
+                let normal=RealArt.linearTexture(folder.appendingPathComponent("normal.jpg"),maxSize:level==2 ? 2048:(hi ? 1024:512))
+                let spec=RealArt.linearTexture(folder.appendingPathComponent("spec.jpg"),maxSize:512)
                 return (color,normal,spec)
             }
             DispatchQueue.main.async{[weak self,weak t] in
@@ -334,14 +366,27 @@ final class StreamedWorld {
                 guard let t=t,let color=data.0 else{return}
                 let near=self.tiles.sorted{($0.center-self.center).length<($1.center-self.center).length}.prefix(5)
                 guard near.contains(where:{$0 === t}),level != 2 || t === near.first else{return}
-                t.material.diffuse.contents=color;t.material.normal.contents=data.1
-                t.material.specular.contents=data.2;t.material.shininess=0.12
+                guard let normal=data.1,let spec=data.2 else {
+                    CITrace.fail("Terrain material decode failed: \(t.x)_\(t.z)")
+                    // On a real device preserve color even if a data map fails.
+                    t.material.diffuse.contents=color
+                    t.material.normal.contents=nil;t.material.specular.contents=nil
+                    t.material.lightingModel = .lambert;t.level=level
+                    return
+                }
+                t.material.diffuse.contents=color
+                t.material.normal.contents=normal
+                t.material.specular.contents=spec;t.material.shininess=0.12
                 t.material.lightingModel = .blinn
                 t.material.normal.wrapS = .clamp;t.material.normal.wrapT = .clamp
-                t.material.normal.mipFilter = .linear;t.level=level
+                t.material.specular.wrapS = .clamp;t.material.specular.wrapT = .clamp
+                t.material.normal.mipFilter = .linear;t.material.specular.mipFilter = .linear
+                t.level=level;t.materialReady=true
+                CITrace.event("terrain \(t.x)_\(t.z) material ready: normal \(normal.pixelFormat.rawValue), spec \(spec.pixelFormat.rawValue)")
             }
         }
     }
     var detailedCount:Int {tiles.filter{$0.level>0}.count}
+    var fullMaterialCount:Int {tiles.filter{$0.materialReady}.count}
     var count:Int {tiles.count}
 }

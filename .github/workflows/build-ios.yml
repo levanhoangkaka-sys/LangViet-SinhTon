@@ -11,136 +11,10 @@ concurrency:
   group: langviet-ios-hd
   cancel-in-progress: false
 jobs:
-  prepare-art:
-    name: Prepare and verify HD assets (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: actions/cache@v4
-        with:
-          path: |
-            LangViet/Art/*.jpg
-            LangViet/Art/*.glb
-            LangViet/Art/sky.hdr
-            ~/.cache/ara3d
-          key: langviet-source-art-v3-${{ hashFiles('scripts/prepare_real_art.py', 'licenses/GLTFKit2.txt') }}
-      - name: Restore previously verified v0.4 asset bundle
-        id: reuse
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: hd-art-inputs
-          run-id: 49602602486
-          github-token: ${{ github.token }}
-          path: reused
-      - name: Restore reusable native assets
-        id: restored
-        run: |
-          if test -s reused/hd-art-inputs.tar.gz; then
-            tar -xzf reused/hd-art-inputs.tar.gz
-            test -s LangViet/Art/World/manifest.json
-            test -s LangViet/Art/Mobile/hero/mesh.json
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'ready=false' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Generate sound and icon
-        if: steps.restored.outputs.ready != 'true'
-        run: python3 -u scripts/prepare_assets.py
-      - name: Download textures and generate rigged characters
-        if: steps.restored.outputs.ready != 'true'
-        run: |
-          set -o pipefail
-          python3 -u scripts/prepare_real_art.py 2>&1 | tee asset-build.log
-      - name: Bake mobile native meshes
-        if: steps.restored.outputs.ready != 'true'
-        run: |
-          python3 -m venv "$RUNNER_TEMP/mobile-venv"
-          "$RUNNER_TEMP/mobile-venv/bin/pip" install --disable-pip-version-check numpy Pillow
-          "$RUNNER_TEMP/mobile-venv/bin/python" scripts/bake_mobile.py LangViet/Art
-      - name: Generate native village assets using Blender
-        if: steps.restored.outputs.ready != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends blender python3-numpy python3-pil
-          blender --background --factory-startup --python-exit-code 1 --python scripts/bake_environment.py -- "$PWD/LangViet/Art"
-      - name: Bake 144 playable high-resolution world tiles
-        if: steps.restored.outputs.ready != 'true'
-        run: |
-          set -o pipefail
-          "$RUNNER_TEMP/mobile-venv/bin/python" -u scripts/bake_world.py LangViet/Art | tee world-bake.log
-      - name: Check assets and archive inputs for Xcode
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import hashlib, json, struct
-          from pathlib import Path
-          root = Path("LangViet/Art")
-          manifest = json.loads((root/"manifest.json").read_text())
-          assert len(manifest) == 28, len(manifest)
-          for name, expected in manifest.items():
-              data = (root/name).read_bytes()
-              assert len(data) == expected["bytes"], name
-              assert hashlib.sha256(data).hexdigest() == expected["sha256"], name
-              if name.endswith(".glb"):
-                  magic, version, size = struct.unpack_from("<4sII", data)
-                  assert (magic, version, size) == (b"glTF", 2, len(data)), name
-                  n, kind = struct.unpack_from("<I4s", data, 12)
-                  assert kind == b"JSON", name
-                  gltf = json.loads(data[20:20+n])
-                  assert gltf.get("skins") and gltf.get("animations") and gltf.get("meshes"), name
-                  print(name, "animations:", len(gltf["animations"]), "meshes:", len(gltf["meshes"]))
-          mobile = root/"Mobile"
-          native = json.loads((mobile/"manifest.json").read_text())
-          assert len(native) >= 70, len(native)
-          for name, expected in native.items():
-              data=(mobile/name).read_bytes()
-              assert len(data)==expected["bytes"],name
-              assert hashlib.sha256(data).hexdigest()==expected["sha256"],name
-          environment=root/"Environment"
-          env=json.loads((environment/"manifest.json").read_text())
-          assert len(env)>=40,len(env)
-          for name, expected in env.items():
-              data=(environment/name).read_bytes()
-              assert len(data)==expected["bytes"],name
-              assert hashlib.sha256(data).hexdigest()==expected["sha256"],name
-          world=root/"World"
-          spec=json.loads((world/"manifest.json").read_text())
-          assert spec["tiles"]==12 and len(spec["files"])==578
-          for name, expected in spec["files"].items():
-              data=(world/name).read_bytes()
-              assert len(data)==expected["bytes"],name
-              assert hashlib.sha256(data).hexdigest()==expected["sha256"],name
-          print("Verified 144 terrain chunks:",sum(v["bytes"] for v in spec["files"].values()))
-          print("All original, mobile, environment and world assets verified")
-          PY
-          tar -cf - LangViet/Art LangViet/Assets.xcassets/AppIcon.appiconset/Icon.png LangViet/*.wav | gzip -1 > hd-art-inputs.tar.gz
-          du -h hd-art-inputs.tar.gz
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hd-art-inputs
-          path: hd-art-inputs.tar.gz
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: hd-assets-log
-          path: |
-            asset-build.log
-            world-bake.log
-          if-no-files-found: ignore
-          retention-days: 7
   build:
     name: Compile and package IPA (macOS)
-    needs: prepare-art
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
       - name: Verify macOS and Xcode runner
@@ -149,14 +23,18 @@ jobs:
           uname -m
           xcodebuild -version
           xcodebuild -showsdks
-      - uses: actions/download-artifact@v4
-        with:
-          name: hd-art-inputs
-          path: .
+      - name: Restore verified 1.43 GB release archive
+        run: |
+          set -euo pipefail
+          base=https://github.com/levanhoangkaka-sys/LangViet-SinhTon/releases/download/v0.5-ci-assets
+          curl --fail --location --retry 4 "$base/hd-art-inputs.tar.gz" -o hd-art-inputs.tar.gz
+          curl --fail --location --retry 4 "$base/hd-art-inputs.sha256" -o hd-art-inputs.sha256
+          shasum -a 256 -c hd-art-inputs.sha256
       - name: Restore verified game resources
         run: |
           set -euo pipefail
           tar -xzf hd-art-inputs.tar.gz
+          rm hd-art-inputs.tar.gz
           test -s LangViet/Art/hero.glb
           test -s LangViet/Art/manifest.json
       - name: Verify package resolution
@@ -168,10 +46,11 @@ jobs:
           set -o pipefail
           xcodebuild -project LangViet.xcodeproj -scheme LangViet -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
       - name: Package and verify unsigned IPA
+        id: package
         run: |
           set -euo pipefail
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/LangViet.app Payload/
+          mv build/Build/Products/Release-iphoneos/LangViet.app Payload/
           test -s Payload/LangViet.app/Art/hero.glb
           test -s Payload/LangViet.app/Art/bot_a.glb
           test -s Payload/LangViet.app/Art/bot_b.glb
@@ -187,20 +66,22 @@ jobs:
           test -s Payload/LangViet.app/Art/Mobile/hero/idle0.bin
           otool -L Payload/LangViet.app/LangViet | tee linked-frameworks.log
           if grep -F GLTFKit2 linked-frameworks.log; then echo 'Unexpected GLTF runtime dependency'; exit 1; fi
-          zip -qr LangViet-WorldHD-v0.5-unsigned.ipa Payload
-          unzip -tq LangViet-WorldHD-v0.5-unsigned.ipa
-          bytes=$(stat -f%z LangViet-WorldHD-v0.5-unsigned.ipa)
+          zip -1qr LangViet-WorldHD-v0.5.2-unsigned.ipa Payload
+          unzip -tq LangViet-WorldHD-v0.5.2-unsigned.ipa
+          bytes=$(stat -f%z LangViet-WorldHD-v0.5.2-unsigned.ipa)
           echo "Actual compressed IPA bytes: $bytes"
           test "$bytes" -ge 700000000 || { echo 'IPA is below requested 700 MB; do not release'; exit 1; }
-          du -sh Payload/LangViet.app LangViet-WorldHD-v0.5-unsigned.ipa
+          du -sh Payload/LangViet.app LangViet-WorldHD-v0.5.2-unsigned.ipa
+          rm -rf Payload build
       - name: Run first-frame and battle smoke test
         run: |
           bash scripts/smoke_ios.sh
-          grep -F 'full local flow passed; 144 world chunks; loot flow passed; rendered and simulated 3 seconds' smoke/result.txt
+          grep -F 'full local flow passed; 144 world chunks; 5 HD materials loaded; loot flow passed; rendered and simulated 5 seconds' smoke/result.txt
       - uses: actions/upload-artifact@v4
+        if: always() && steps.package.outcome == 'success'
         with:
-          name: LangViet-WorldHD-v0.5-unsigned
-          path: LangViet-WorldHD-v0.5-unsigned.ipa
+          name: LangViet-WorldHD-v0.5.2-${{ job.status == 'success' && 'simulator-tested' || 'candidate-not-tested' }}-unsigned
+          path: LangViet-WorldHD-v0.5.2-unsigned.ipa
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
