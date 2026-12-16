@@ -9,7 +9,7 @@ await Promise.all([MeshoptDecoder.ready,MeshoptEncoder.ready]);
 const io=new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({'meshopt.decoder':MeshoptDecoder,'meshopt.encoder':MeshoptEncoder});
 const doc=new Document(),scene=doc.createScene('LangViet_96m_Demonstration');
 doc.getRoot().setDefaultScene(scene);
-doc.getRoot().setAsset({version:'2.0',generator:'LangViet asset assembly',copyright:'Scene assembly CC0. Assets: tevy CC0, Poly Haven CC0. See sources.json.'});
+Object.assign(doc.getRoot().getAsset(),{version:'2.0',generator:'LangViet asset assembly',copyright:'Scene assembly CC0. Assets: tevy CC0, Poly Haven CC0. See sources.json.'});
 const buffer=doc.createBuffer('terrain');
 const texture=(name,file)=>doc.createTexture(name).setImage(new Uint8Array(readFileSync(file))).setMimeType(file.endsWith('.png')?'image/png':'image/jpeg');
 function material(name,id){
