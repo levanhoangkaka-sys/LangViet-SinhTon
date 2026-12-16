@@ -135,7 +135,14 @@ enum RealArt {
     private static var environment=[String:MobileMesh]()
     private static var combatModels=[String:MobileMesh]()
     private static var missingCombat=Set<String>()
-    static var enhanced=false
+    static var enhanced=false {
+        didSet {
+            if oldValue != enhanced {
+                // Rebuild mode-dependent PBR materials for the next lobby/match.
+                combatModels.removeAll();missingCombat.removeAll()
+            }
+        }
+    }
     static let mapPreview:UIImage? = {
         guard let url=Bundle.main.resourceURL?.appendingPathComponent("Art/World/overview.jpg") else{return nil}
         return decodeImage(url,maxSize:768)
