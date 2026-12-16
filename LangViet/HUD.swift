@@ -28,8 +28,8 @@ final class BattleHUD: UIView {
         let accessibility:String
     }
     private let styles:[Control:ControlStyle]=[
-        .fire:.init(symbol:"scope",title:"BẮN",accessibility:"Giữ để bắn"),
-        .leftFire:.init(symbol:"scope",title:"BẮN",accessibility:"Giữ để bắn bên trái"),
+        .fire:.init(symbol:"scope",title:"BẮN",accessibility:"Bắn vũ khí"),
+        .leftFire:.init(symbol:"scope",title:"BẮN",accessibility:"Bắn vũ khí bên trái"),
         .aim:.init(symbol:"viewfinder",title:"NGẮM",accessibility:"Bật hoặc tắt ngắm"),
         .sprint:.init(symbol:"figure.run",title:"CHẠY",accessibility:"Bật hoặc tắt chạy nhanh"),
         .reload:.init(symbol:"arrow.clockwise",title:"NẠP",accessibility:"Nạp đạn"),
@@ -239,10 +239,11 @@ final class BattleHUD: UIView {
         let stamina=CGRect(x:healthRect.minX,y:healthRect.minY-5,width:healthRect.width*CGFloat(g.stamina)/100,height:2)
         gold.setFill();UIRectFill(stamina)
         text(g.stanceLabel,CGRect(x:healthRect.minX,y:healthRect.minY-24,width:75,height:15),size:8,color:muted)
+        text(g.fireModeLabel,CGRect(x:healthRect.midX-48,y:healthRect.minY-24,width:96,height:15),size:8,color:muted,align:.center)
         text("\(Int(g.player.hp))",CGRect(x:healthRect.maxX-40,y:healthRect.minY-24,width:40,height:15),size:9,color:.white,align:.right)
         if !g.pickupText.isEmpty {panel(lootRect,fill:ink.withAlphaComponent(0.82),edge:gold.withAlphaComponent(0.7));text(g.pickupText,lootRect.insetBy(dx:9,dy:0),size:11,color:gold,weight:.heavy)}
         if !g.interactionText.isEmpty {panel(interactRect,fill:ink.withAlphaComponent(0.82),edge:.white.withAlphaComponent(0.5));text("◻  "+g.interactionText,interactRect.insetBy(dx:9,dy:0),size:12,weight:.heavy)}
-        let crossColor=g.hitFlash>0 ? gold:UIColor.white.withAlphaComponent(0.92),gap:CGFloat=(aiming ? 3:7)+CGFloat(g.recoil*30)
+        let crossColor=g.hitFlash>0 ? (g.lastHitHeadshot ? red:gold):UIColor.white.withAlphaComponent(0.92),gap:CGFloat=(aiming ? 3:7)+CGFloat(g.recoil*30)
         for d in [CGFloat(-1),CGFloat(1)] {
             line(CGPoint(x:center.x+d*gap,y:center.y),CGPoint(x:center.x+d*(gap+7),y:center.y),color:crossColor,width:1.2)
             line(CGPoint(x:center.x,y:center.y+d*gap),CGPoint(x:center.x,y:center.y+d*(gap+7)),color:crossColor,width:1.2)
