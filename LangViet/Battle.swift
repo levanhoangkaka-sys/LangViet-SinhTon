@@ -273,7 +273,7 @@ final class Battle {
         updateScenery(dt:1)
         for i in 0..<(mode.fighters-1) { let p=spawn(minDistance:13); let bot=Fighter(p:p,player:false,variant:i+1,displayName:opponents.indices.contains(i) ? opponents[i]:nil); bot.yaw=random(-.pi,.pi); bot.wander=P(x:random(-1,1),z:random(-1,1)).normalized; bot.cooldown=random(0.1,1.5); world.addChildNode(bot.node); bots.append(bot) }
         for i in 0..<90 {
-            let p=spawn(minDistance:5);let w=i%guns.count
+            let p=spawn(minDistance:12);let w=i%guns.count
             addLoot(p,kind:2+w);addLoot(p+P(x:0.75,z:0.20),kind:Arsenal.ammoKind(guns[w].ammo))
             if i%3==0 {addLoot(p+P(x:-0.8,z:0.3),kind:[1,8,9,10][i%4])}
         }

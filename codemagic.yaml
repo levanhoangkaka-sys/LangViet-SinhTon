@@ -1,6 +1,6 @@
 workflows:
   langviet-ios-worldhd:
-    name: Lang Viet World HD v0.5 unsigned IPA
+    name: Lang Viet World HD v0.5.1 unsigned IPA
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
@@ -32,12 +32,13 @@ workflows:
           test -s Payload/LangViet.app/Art/World/height.f32
           test -s Payload/LangViet.app/Art/World/11_11/color.jpg
           test -s Payload/LangViet.app/Art/Mobile/hero/idle0.bin
+          /usr/libexec/PlistBuddy -c 'Print :UIApplicationSceneManifest:UISceneConfigurations:UIWindowSceneSessionRoleApplication:0:UISceneDelegateClassName' Payload/LangViet.app/Info.plist
           file Payload/LangViet.app/LangViet
           otool -L Payload/LangViet.app/LangViet | tee linked-frameworks.log
           if grep -F GLTFKit2 linked-frameworks.log; then exit 1; fi
-          zip -1qr LangViet-WorldHD-v0.5-candidate-unsigned.ipa Payload
-          unzip -tq LangViet-WorldHD-v0.5-candidate-unsigned.ipa
-          bytes=$(stat -f%z LangViet-WorldHD-v0.5-candidate-unsigned.ipa)
+          zip -1qr LangViet-WorldHD-v0.5.1-candidate-unsigned.ipa Payload
+          unzip -tq LangViet-WorldHD-v0.5.1-candidate-unsigned.ipa
+          bytes=$(stat -f%z LangViet-WorldHD-v0.5.1-candidate-unsigned.ipa)
           echo "Actual IPA bytes $bytes"
           test "$bytes" -ge 700000000
           rm -rf Payload build
@@ -46,9 +47,9 @@ workflows:
           set -euo pipefail
           bash scripts/smoke_ios.sh
           grep -F 'full local flow passed; 144 world chunks; loot flow passed; rendered and simulated 3 seconds' smoke/result.txt
-          mv LangViet-WorldHD-v0.5-candidate-unsigned.ipa LangViet-WorldHD-v0.5-simulator-tested-unsigned.ipa
+          mv LangViet-WorldHD-v0.5.1-candidate-unsigned.ipa LangViet-WorldHD-v0.5.1-simulator-tested-unsigned.ipa
     artifacts:
-      - LangViet-WorldHD-v0.5-*.ipa
+      - LangViet-WorldHD-v0.5.1-*.ipa
       - smoke/**
       - build.log
       - linked-frameworks.log

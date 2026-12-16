@@ -1,6 +1,43 @@
 #!/bin/bash
 set -euo pipefail
 mkdir -p smoke
+BUNDLE=vn.kwavkkiu.langviet
+UDID=""
+DATA=""
+MARKERS=""
+collect_failure() {
+    local rc=$?
+    trap - EXIT
+    if [[ "$rc" -ne 0 ]]; then
+        echo "FAILED: simulator smoke test, exit $rc"
+        if [[ -n "$UDID" ]]; then
+            xcrun simctl io "$UDID" screenshot smoke/failed.png || true
+            xcrun simctl spawn "$UDID" launchctl list > smoke/launchctl.txt 2>&1 || true
+            xcrun simctl spawn "$UDID" log show --last 15m --style compact --predicate 'process == "LangViet" OR eventMessage CONTAINS[c] "vn.kwavkkiu.langviet" OR eventMessage CONTAINS "LangVietCI"' > smoke/runtime.log 2>&1 || true
+            for dir in "$HOME/Library/Logs/DiagnosticReports" "$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs/CrashReporter"; do
+                if [[ -d "$dir" ]]; then
+                    find "$dir" -maxdepth 2 -type f \( -iname '*LangViet*.ips' -o -iname '*LangViet*.crash' \) -exec cp {} smoke/ \; || true
+                fi
+            done
+        fi
+        if [[ -n "$MARKERS" && -d "$MARKERS" ]]; then
+            cp -R "$MARKERS" smoke/markers || true
+            for name in event.txt langviet-stage.txt langviet-flow.txt failure.txt; do
+                if [[ -s "$MARKERS/$name" ]]; then echo "--- $name ---"; cat "$MARKERS/$name"; echo; fi
+            done
+        fi
+        if [[ -f smoke/runtime.log ]]; then
+            echo '--- Relevant runtime messages ---'
+            grep -iE 'LangVietCI|assert|exception|crash|terminat|UIScene|fatal|dyld|SIGABRT|jetsam' smoke/runtime.log | tail -80 || true
+        fi
+        if [[ -f smoke/build.log ]]; then
+            grep -E 'error:|BUILD FAILED' smoke/build.log | tail -30 || true
+        fi
+        if [[ ! -s smoke/result.txt ]]; then echo "FAILED: exit $rc" > smoke/result.txt; fi
+    fi
+    exit "$rc"
+}
+trap collect_failure EXIT
 xcrun simctl list devices available -j > smoke/devices.json
 UDID="$(python3 - <<'PY'
 import json
@@ -9,36 +46,60 @@ choices=[x for k,v in d['devices'].items() if 'iOS' in k for x in v if x.get('is
 print(choices[0]['udid'] if choices else '')
 PY
 )"
-if [[ -z "$UDID" ]]; then
-  echo 'SKIPPED: no available iPhone simulator runtime' | tee smoke/result.txt
-  exit 0
-fi
+if [[ -z "$UDID" ]]; then echo 'FAILED: no available iPhone simulator runtime' | tee smoke/result.txt; exit 1; fi
 xcrun simctl boot "$UDID" || true
 xcrun simctl bootstatus "$UDID" -b
 xcodebuild -project LangViet.xcodeproj -scheme LangViet -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath sim-build ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build > smoke/build.log 2>&1
 APP=sim-build/Build/Products/Release-iphonesimulator/LangViet.app
-BUNDLE=vn.kwavkkiu.langviet
+/usr/libexec/PlistBuddy -c 'Print :UIApplicationSceneManifest:UISceneConfigurations:UIWindowSceneSessionRoleApplication:0:UISceneDelegateClassName' "$APP/Info.plist" | tee smoke/scene-config.txt
 xcrun simctl install "$UDID" "$APP"
 DATA="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)"
-rm -f "$DATA/tmp/langviet-scene-ready.txt" "$DATA/tmp/langviet-stage.txt" "$DATA/tmp/langviet-flow.txt"
-xcrun simctl launch "$UDID" "$BUNDLE" --ci-smoke | tee smoke/launch.log
-for i in $(seq 1 180); do
-    stage="$(cat "$DATA/tmp/langviet-stage.txt" 2>/dev/null || true)"
-    case "$stage" in
-      data|login|lobby|queue|match-loading|waiting)
-        if [[ ! -e "smoke/$stage.png" ]]; then xcrun simctl io "$UDID" screenshot "smoke/$stage.png" || true; fi ;;
-    esac
-    if [[ -s "$DATA/tmp/langviet-scene-ready.txt" ]]; then
+MARKERS="$DATA/Documents/LangVietCI"
+rm -rf "$MARKERS"
+echo "Using CI marker directory: $MARKERS"
+SIMCTL_CHILD_LANGVIET_CI_SMOKE=1 xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" --ci-smoke | tee smoke/launch.log
+start=$SECONDS
+last_stage=""
+last_event=""
+missing=0
+while (( SECONDS-start < 240 )); do
+    stage="$(cat "$MARKERS/langviet-stage.txt" 2>/dev/null || true)"
+    event="$(cat "$MARKERS/event.txt" 2>/dev/null || true)"
+    if [[ -n "$event" && "$event" != "$last_event" ]]; then
+        echo "App event: $event";last_event="$event"
+    fi
+    if [[ -n "$stage" && "$stage" != "$last_stage" ]]; then
+        echo "App stage: $stage";last_stage="$stage"
+        case "$stage" in
+          data|login|lobby|queue|match-loading|waiting|battle)
+            xcrun simctl io "$UDID" screenshot "smoke/$stage.png" || true ;;
+        esac
+    fi
+    if [[ -s "$MARKERS/failure.txt" ]]; then
+        cat "$MARKERS/failure.txt" | tee smoke/result.txt
+        exit 1
+    fi
+    if [[ -s "$MARKERS/langviet-scene-ready.txt" ]]; then
         xcrun simctl io "$UDID" screenshot smoke/battle.png
         sleep 5
         xcrun simctl spawn "$UDID" launchctl list | grep -F "$BUNDLE" > smoke/process.txt
-        cp "$DATA/tmp/langviet-flow.txt" smoke/flow.txt
-        cat "$DATA/tmp/langviet-scene-ready.txt" | tee smoke/result.txt
+        cp "$MARKERS/langviet-flow.txt" smoke/flow.txt
+        cat "$MARKERS/langviet-scene-ready.txt" | tee smoke/result.txt
+        echo
         exit 0
     fi
-    sleep 1
+    if (( SECONDS-start > 15 )); then
+        if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -F "$BUNDLE" | awk '$1 ~ /^[0-9]+$/ { found=1 } END { exit !found }'; then
+            missing=0
+        else
+            missing=$((missing+1))
+            if (( missing >= 5 )); then
+                echo "FAILED: application process no longer running; last stage: $stage; last event: $event" | tee smoke/result.txt
+                exit 1
+            fi
+        fi
+    fi
+    sleep 2
 done
-xcrun simctl io "$UDID" screenshot smoke/failed.png || true
-xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process == "LangViet" OR eventMessage CONTAINS "vn.kwavkkiu.langviet"' > smoke/runtime.log 2>&1 || true
-echo 'FAILED: first frame and 3-second battle marker not reached' | tee smoke/result.txt
+echo "FAILED: 240-second timeout; last stage: $last_stage; last event: $last_event" | tee smoke/result.txt
 exit 1

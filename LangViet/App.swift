@@ -1,12 +1,55 @@
 import UIKit
 import SceneKit
 
+// iOS 27 SDK requires the UIScene lifecycle. The scene owns the window;
+// no application-level UIWindow or deprecated UIScreen.main dependency.
+enum CITrace {
+    static let enabled=ProcessInfo.processInfo.arguments.contains("--ci-smoke") ||
+        ProcessInfo.processInfo.environment["LANGVIET_CI_SMOKE"]=="1"
+    static var directory:URL? {
+        guard enabled,let docs=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first else{return nil}
+        let dir=docs.appendingPathComponent("LangVietCI",isDirectory:true)
+        do {try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:nil);return dir}
+        catch {NSLog("LangVietCI directory error: %@",error.localizedDescription);return nil}
+    }
+    static func write(_ file:String,_ value:String) {
+        guard let dir=directory else{return}
+        do {try value.write(to:dir.appendingPathComponent(file),atomically:true,encoding:.utf8)}
+        catch {NSLog("LangVietCI write error: %@",error.localizedDescription)}
+    }
+    static func event(_ message:String) {
+        if enabled {NSLog("LangVietCI: %@",message);write("event.txt",message)}
+    }
+    static func fail(_ message:String) {event(message);write("failure.txt",message)}
+}
+
 @main
 final class AppDelegate:UIResponder,UIApplicationDelegate {
-    var window:UIWindow?
     func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool {
-        let w=UIWindow(frame:UIScreen.main.bounds);w.rootViewController=GameController();w.makeKeyAndVisible();window=w;return true
+        CITrace.event("application didFinishLaunching")
+        return true
     }
+    func application(_ application:UIApplication,configurationForConnecting connectingSceneSession:UISceneSession,options:UIScene.ConnectionOptions)->UISceneConfiguration {
+        CITrace.event("application configurationForConnecting")
+        let configuration=UISceneConfiguration(name:"Game Scene",sessionRole:connectingSceneSession.role)
+        configuration.delegateClass=GameSceneDelegate.self
+        return configuration
+    }
+}
+final class GameSceneDelegate:UIResponder,UIWindowSceneDelegate {
+    var window:UIWindow?
+    func scene(_ scene:UIScene,willConnectTo session:UISceneSession,options connectionOptions:UIScene.ConnectionOptions) {
+        guard let windowScene=scene as? UIWindowScene else{return}
+        CITrace.event("scene willConnect")
+        let w=UIWindow(windowScene:windowScene)
+        w.rootViewController=GameController()
+        window=w
+        w.makeKeyAndVisible()
+    }
+    func sceneDidBecomeActive(_ scene:UIScene) {(window?.rootViewController as? GameController)?.setSceneActive(true)}
+    func sceneWillResignActive(_ scene:UIScene) {(window?.rootViewController as? GameController)?.setSceneActive(false)}
+    func sceneDidEnterBackground(_ scene:UIScene) {(window?.rootViewController as? GameController)?.setSceneActive(false)}
+    func sceneDidDisconnect(_ scene:UIScene) {(window?.rootViewController as? GameController)?.setSceneActive(false)}
 }
 final class GameController:UIViewController,SCNSceneRendererDelegate,UITextFieldDelegate {
     private enum Stage {case boot,login,lobby,mode,profile,settings,queue,loading,waiting,battle,results}
@@ -33,7 +76,8 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
     private var waitRemaining:Float=0
     private var waitLabel:UILabel?
     private var trace=[String]()
-    private let smoke=ProcessInfo.processInfo.arguments.contains("--ci-smoke")
+    private let smoke=CITrace.enabled
+    private var sceneActive=false
     override var prefersStatusBarHidden:Bool {true}
     override var prefersHomeIndicatorAutoHidden:Bool {true}
     override var supportedInterfaceOrientations:UIInterfaceOrientationMask {.landscape}
@@ -49,20 +93,22 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
         RealArt.enhanced=UserDefaults.standard.bool(forKey:"langviet.quality.ultra")
         if smoke {RealArt.enhanced=false}
         display=CADisplayLink(target:self,selector:#selector(tick(_:)));display?.preferredFramesPerSecond=30;display?.add(to:.main,forMode:.common);display?.isPaused=true
-        NotificationCenter.default.addObserver(self,selector:#selector(suspend),name:UIApplication.willResignActiveNotification,object:nil)
-        NotificationCenter.default.addObserver(self,selector:#selector(resume),name:UIApplication.didBecomeActiveNotification,object:nil)
         boot()
     }
-    deinit {display?.invalidate();NotificationCenter.default.removeObserver(self)}
-    @objc private func suspend(){display?.isPaused=true;hud.clearInputs();last=0}
-    @objc private func resume(){last=0;display?.isPaused = stage == .boot || stage == .loading || stage == .login}
+    deinit {display?.invalidate()}
+    func setSceneActive(_ active:Bool) {
+        sceneActive=active;last=0
+        if !active {hud.clearInputs()}
+        display?.isPaused = !active || stage == .boot || stage == .loading || stage == .login
+        CITrace.event(active ? "scene active" : "scene inactive")
+    }
     private func stamp(_ name:String) {
         trace.append(name)
         UserDefaults.standard.set(name,forKey:"launchStage")
         guard smoke else{return}
-        let root=FileManager.default.temporaryDirectory
-        try? name.write(to:root.appendingPathComponent("langviet-stage.txt"),atomically:true,encoding:.utf8)
-        try? trace.joined(separator:"\n").write(to:root.appendingPathComponent("langviet-flow.txt"),atomically:true,encoding:.utf8)
+        CITrace.event("stage "+name)
+        CITrace.write("langviet-stage.txt",name)
+        CITrace.write("langviet-flow.txt",trace.joined(separator:"\n"))
     }
     private func rect(_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ h:CGFloat)->CGRect {CGRect(x:x,y:y,width:w,height:h)}
     private func title(_ subtitle:String,back:Bool=false) {
@@ -82,13 +128,14 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
             guard let self=self,self.stage == .boot else{return}
             switch result {
             case .failure(let e):
+                CITrace.fail("Asset audit: "+e.localizedDescription)
                 status.text=e.localizedDescription;status.numberOfLines=2
                 self.menu.button("THỬ LẠI",self.rect(322,225,200,42),primary:true){[weak self] in self?.boot()}
             case .success(let bytes):
                 self.totalBytes=bytes;p.setProgress(1,animated:false);status.text="Dữ liệu đã sẵn sàng"
                 RealArt.prepare{[weak self] error in
                     guard let self=self else{return}
-                    if let error=error {status.text=error;self.menu.button("THỬ LẠI",self.rect(322,225,200,42),primary:true){[weak self] in self?.boot()};return}
+                    if let error=error {CITrace.fail("Native model preparation: "+error);status.text=error;self.menu.button("THỬ LẠI",self.rect(322,225,200,42),primary:true){[weak self] in self?.boot()};return}
                     self.profile=self.smoke ? nil:LocalProfile.load()
                     if self.profile == nil {self.showLogin()}else{self.showLobby()}
                 }
@@ -122,7 +169,7 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
         lobbyActor=actor;lobbyAngle=0
         sceneView.contentScaleFactor=RealArt.enhanced ? 2.0:1.5
         sceneView.scene=scene;sceneView.pointOfView=camera;sceneView.isPlaying=true;sceneView.rendersContinuously=true
-        last=0;display?.isPaused=UIApplication.shared.applicationState != .active
+        last=0;display?.isPaused = !sceneActive
     }
     private func showLobby() {
         guard profile != nil else{showLogin();return}
@@ -145,7 +192,7 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
         _=menu.label(mode.subtitle,rect(610,220,204,24),size:12,color:FrontPage.muted)
         menu.button(mode.title+"  ›",rect(610,247,204,29)){[weak self] in self?.showModes()}
         menu.button("TÌM TRẬN",rect(600,294,224,64),primary:true){[weak self] in self?.beginQueue()}
-        _=menu.label("v0.5  •  \(String(format:"%.2f",Double(totalBytes)/1e9)) GB dữ liệu",rect(20,354,260,22),size:10,color:FrontPage.muted)
+        _=menu.label("v0.5.1  •  \(String(format:"%.2f",Double(totalBytes)/1e9)) GB dữ liệu",rect(20,354,260,22),size:10,color:FrontPage.muted)
         if smoke {DispatchQueue.main.asyncAfter(deadline:.now()+2.8){[weak self] in guard let self=self,self.stage == .lobby else{return};self.beginQueue()}}
     }
     private func showModes() {
@@ -230,7 +277,9 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
             self.sceneView.pointOfView=nil;self.sceneView.scene=nil;self.lobbyActor=nil
             self.hud.releaseGame();self.game=nil;RealArt.resetActorPool()
             self.firstFrame=false;self.smokeWritten=false;self.savedResult=false
+            CITrace.event("constructing battle scene")
             let battle=autoreleasepool{Battle(mode:room.mode,playerName:room.player,opponents:room.bots)}
+            CITrace.event("battle scene constructed")
             self.game=battle
             self.sceneView.scene=battle.scene;self.sceneView.pointOfView=battle.camera
             self.hud.clearInputs();self.hud.hideResult();self.hud.refresh(battle);self.hud.isHidden=true
@@ -259,11 +308,11 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
         waitLabel=menu.label("5",rect(272,113,300,60),size:45,weight:.black,align:.center)
         _=menu.label("\(g.aliveCount) / \(r.mode.fighters) • \(r.bots.count) BOT AI",rect(20,332,360,40),size:14,color:FrontPage.gold,weight:.bold)
         menu.button("RỜI PHÒNG",rect(650,330,174,42)){[weak self] in self?.showLobby()}
-        waitRemaining=5;last=0;display?.isPaused=UIApplication.shared.applicationState != .active
+        waitRemaining=5;last=0;display?.isPaused = !sceneActive
     }
     private func beginBattle() {
         guard let g=game else{return}
-        if smoke {precondition(g.testLootFlow(),"Loot flow failed")}
+        if smoke && !g.testLootFlow() {CITrace.fail("Loot flow failed");preconditionFailure("Loot flow failed")}
         stage = .battle;stamp("battle");menu.isHidden=true;hud.isHidden=false;hud.refresh(g);last=0
     }
     private func showResults(_ g:Battle) {
@@ -294,11 +343,10 @@ final class GameController:UIViewController,SCNSceneRendererDelegate,UITextField
         if !smokeWritten && g.elapsed>=3 {
             smokeWritten=true;stamp("running")
             if smoke {
-                precondition(g.ammoInMag>0 && g.streamedWorld.count==144,"Loot reload/world test failed")
+                guard g.ammoInMag>0,g.streamedWorld.count==144 else {CITrace.fail("Loot reload/world test failed");preconditionFailure("Loot reload/world test failed")}
                 let expected=["data","login","lobby","queue","match-loading","waiting","battle","running"]
-                precondition(trace==expected,"Unexpected front-end flow")
-                let root=FileManager.default.temporaryDirectory
-                try? "full local flow passed; 144 world chunks; loot flow passed; rendered and simulated 3 seconds".write(to:root.appendingPathComponent("langviet-scene-ready.txt"),atomically:true,encoding:.utf8)
+                guard trace==expected else {CITrace.fail("Unexpected front-end flow: "+trace.joined(separator:","));preconditionFailure("Unexpected front-end flow")}
+                CITrace.write("langviet-scene-ready.txt","full local flow passed; 144 world chunks; loot flow passed; rendered and simulated 3 seconds")
             }
         }
         if g.result != nil {showResults(g)}
