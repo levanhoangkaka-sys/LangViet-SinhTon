@@ -1,0 +1,40 @@
+name: Publish verified CI art inputs for external Mac build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/preserve-ci-assets.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: langviet-ci-assets
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hd-art-preserved
+          run-id: 49707224861
+          github-token: ${{ github.token }}
+          path: .
+      - name: Verify archive and publish build inputs
+        run: |
+          set -euo pipefail
+          sha256sum -c hd-art-inputs.sha256
+          test "$(stat -c%s hd-art-inputs.tar.gz)" -gt 700000000
+          test "$(stat -c%s hd-art-inputs.tar.gz)" -lt 2147483648
+          tar -tzf hd-art-inputs.tar.gz > archive-files.txt
+          grep -Fx 'LangViet/Art/World/manifest.json' archive-files.txt
+          grep -Fx 'LangViet/Art/Mobile/hero/mesh.json' archive-files.txt
+          if ! gh release view v0.5-ci-assets >/dev/null 2>&1; then
+            gh release create v0.5-ci-assets --target "$GITHUB_SHA" --prerelease --title 'v0.5 CI asset bundle (not an IPA)' --notes 'Previously validated game art, terrain and animation build inputs for external CI. This is not an installable game.'
+          fi
+          gh release upload v0.5-ci-assets hd-art-inputs.tar.gz hd-art-inputs.sha256 --clobber
+          gh release view v0.5-ci-assets --json assets --jq '.assets[] | [.name,.size] | @tsv'

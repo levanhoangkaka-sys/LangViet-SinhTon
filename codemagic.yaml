@@ -1,0 +1,54 @@
+workflows:
+  langviet-ios-worldhd:
+    name: Lang Viet World HD v0.5 unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Download and verify HD game assets
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          uname -m
+          df -h .
+          base=https://github.com/levanhoangkaka-sys/LangViet-SinhTon/releases/download/v0.5-ci-assets
+          curl --fail --location --retry 4 "$base/hd-art-inputs.tar.gz" -o hd-art-inputs.tar.gz
+          curl --fail --location --retry 4 "$base/hd-art-inputs.sha256" -o hd-art-inputs.sha256
+          shasum -a 256 -c hd-art-inputs.sha256
+          tar -xzf hd-art-inputs.tar.gz
+          rm hd-art-inputs.tar.gz
+          test -s LangViet/Art/World/manifest.json
+          test -s LangViet/Art/Mobile/hero/mesh.json
+      - name: Compile unsigned arm64 device game
+        script: |
+          set -euo pipefail
+          xcodebuild -project LangViet.xcodeproj -scheme LangViet -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
+      - name: Package and validate actual IPA
+        script: |
+          set -euo pipefail
+          mkdir -p Payload
+          mv build/Build/Products/Release-iphoneos/LangViet.app Payload/
+          test -s Payload/LangViet.app/Art/World/height.f32
+          test -s Payload/LangViet.app/Art/World/11_11/color.jpg
+          test -s Payload/LangViet.app/Art/Mobile/hero/idle0.bin
+          file Payload/LangViet.app/LangViet
+          otool -L Payload/LangViet.app/LangViet | tee linked-frameworks.log
+          if grep -F GLTFKit2 linked-frameworks.log; then exit 1; fi
+          zip -1qr LangViet-WorldHD-v0.5-candidate-unsigned.ipa Payload
+          unzip -tq LangViet-WorldHD-v0.5-candidate-unsigned.ipa
+          bytes=$(stat -f%z LangViet-WorldHD-v0.5-candidate-unsigned.ipa)
+          echo "Actual IPA bytes $bytes"
+          test "$bytes" -ge 700000000
+          rm -rf Payload build
+      - name: Full local-flow simulator smoke test
+        script: |
+          set -euo pipefail
+          bash scripts/smoke_ios.sh
+          grep -F 'full local flow passed; 144 world chunks; loot flow passed; rendered and simulated 3 seconds' smoke/result.txt
+          mv LangViet-WorldHD-v0.5-candidate-unsigned.ipa LangViet-WorldHD-v0.5-simulator-tested-unsigned.ipa
+    artifacts:
+      - LangViet-WorldHD-v0.5-*.ipa
+      - smoke/**
+      - build.log
+      - linked-frameworks.log
