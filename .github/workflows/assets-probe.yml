@@ -1,0 +1,43 @@
+name: Inspect free asset sources
+on:
+  push:
+    branches: [assets-collection-20261216]
+    paths: ['.github/workflows/assets-probe.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read public download metadata
+        run: |
+          python3 - <<'PY'
+          import json,re,urllib.request,urllib.parse,http.cookiejar
+          cj=http.cookiejar.CookieJar()
+          o=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+          o.addheaders=[('User-Agent','LangVietAssets/1.0 (free CC0 game assets)')]
+          for url in ['https://stein-indie.itch.io/classic-weapons-pack','https://quaternius.itch.io/universal-animation-library','https://quaternius.itch.io/universal-animation-library-2','https://kenney.nl/assets/impact-sounds','https://kenney.nl/assets/ui-pack','https://api.polyhaven.com/files/rock_01','https://api.polyhaven.com/assets?t=models']:
+              try:
+                  s=o.open(url,timeout=40).read().decode()
+                  if 'api.polyhaven' in url:
+                      j=json.loads(s)
+                      if '/files/' in url: print(url,json.dumps(j)[:6500])
+                      else: print('POLY_MODELS',[(k,v.get('categories'),v.get('name')) for k,v in j.items() if any(t in ' '.join(v.get('categories',[]))+' '+k for t in ['tree','rock','grass','furniture','building'])][:65])
+                      continue
+                  print('PAGE',url)
+                  for line in s.splitlines():
+                      if any(x in line for x in ['csrf_token','data-upload_id','data-game_id','.zip','download_url','generate_download_url']):
+                          print(line[:5000])
+                  if '.itch.io/' in url:
+                      token=re.search(r'name="csrf_token" content="([^"]+)"',s)
+                      if token:
+                          data=urllib.parse.urlencode({'csrf_token':token.group(1)}).encode()
+                          j=json.loads(o.open(urllib.request.Request(url+'/download_url',data=data,headers={'Referer':url,'X-Requested-With':'XMLHttpRequest'}),timeout=40).read())
+                          target=j.get('url')
+                          print('FREE_DOWNLOAD_RESPONSE',bool(target),j.get('errors'))
+                          if target:
+                              page=o.open(target,timeout=40).read().decode()
+                              print('DOWNLOAD_PAGE',page[:16000])
+              except Exception as e: print('SOURCE_ERROR',url,str(e))
+          PY
