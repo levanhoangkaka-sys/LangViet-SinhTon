@@ -2,7 +2,134 @@ import UIKit
 import SceneKit
 import simd
 
+// Hinged, original wood doors. The closed panel participates in movement
+// and shot collision; the open panel clears the doorway.
+final class WorldDoor {
+    let node=SCNNode()
+    let center:P
+    let width:Float
+    let floorY:Float
+    private let hinge=SCNNode()
+    private(set) var isOpen=true
+    init(x:Float,z:Float,width:Float,floorY:Float=0.075) {
+        self.center=P(x:x,z:z);self.width=width;self.floorY=floorY
+        node.name="door/hinge";node.position=SCNVector3(x-width/2,floorY,z)
+        node.addChildNode(hinge)
+        let leaf=SCNNode()
+        place(RealArt.box(CGFloat(width-0.08),2.12,0.075,"wood",tile:1.2),leaf,width/2,1.06,0)
+        // Raised panels catch side light without adding a texture set.
+        for y:Float in [0.49,1.52] {
+            for side:Float in [-1,1] {
+                place(RealArt.box(CGFloat(width-0.28),0.69,0.025,"wood",tile:1.2),leaf,width/2,y,side*0.048)
+            }
+        }
+        let metal=SCNMaterial();metal.lightingModel = .blinn
+        metal.diffuse.contents=rgb(0.36,0.38,0.35);metal.specular.contents=UIColor(white:0.55,alpha:1);metal.shininess=0.65
+        let handle=SCNBox(width:0.18,height:0.035,length:0.035,chamferRadius:0.01);handle.materials=[metal]
+        for side:Float in [-1,1] {
+            let n=SCNNode(geometry:handle);place(n,leaf,width-0.23,1.04,side*0.085)
+        }
+        hinge.addChildNode(leaf.flattenedClone())
+        hinge.eulerAngles.y = .pi*0.49
+    }
+    private var closedCollider:Obstacle {
+        Obstacle(center:center,half:P(x:(width-0.06)/2,z:0.07),height:2.15,baseY:floorY-WorldHeight.at(center))
+    }
+    var collider:Obstacle? {isOpen ? nil:closedCollider}
+    func blocks(_ p:P,_ radius:Float)->Bool {collider?.contains(p,radius) ?? false}
+    @discardableResult func toggle(occupied:[P],animated:Bool=true)->Bool {
+        // Do not close a solid panel through a fighter standing in the opening.
+        if isOpen && occupied.contains(where:{closedCollider.contains($0,0.47)}) {return false}
+        isOpen.toggle();hinge.removeAllActions()
+        let angle:CGFloat=isOpen ? .pi*0.49:0
+        if animated {
+            let a=SCNAction.rotateTo(x:0,y:angle,z:0,duration:0.28,usesShortestUnitArc:true)
+            a.timingMode = .easeInEaseOut;hinge.runAction(a)
+        } else {hinge.eulerAngles.y=Float(angle)}
+        return true
+    }
+}
+
+private enum VillageFurniture {
+    private static var templates=[String:SCNNode]()
+    static func node(_ kind:String)->SCNNode {
+        if let n=templates[kind] {return n.clone()}
+        let root=SCNNode()
+        if kind=="bed" {
+            place(RealArt.box(1.4,0.25,2.06,"wood"),root,0,0.34,0)
+            let cloth=SCNMaterial();cloth.lightingModel = .lambert;cloth.diffuse.contents=rgb(0.64,0.69,0.61)
+            let mattress=SCNBox(width:1.34,height:0.18,length:1.96,chamferRadius:0.05);mattress.materials=[cloth]
+            place(SCNNode(geometry:mattress),root,0,0.54,0)
+            place(block(1.03,0.14,0.35,rgb(0.82,0.82,0.74),chamfer:0.035),root,0,0.70,-0.67)
+            for x:Float in [-0.56,0.56] {for z:Float in [-0.84,0.84] {place(RealArt.box(0.10,0.27,0.10,"wood"),root,x,0.135,z)}}
+            place(RealArt.box(1.42,0.81,0.09,"wood"),root,0,0.55,-1.02)
+        } else if kind=="cabinet" {
+            place(RealArt.box(0.86,1.65,0.46,"wood"),root,0,0.825,0)
+            for x:Float in [-0.21,0.21] {
+                place(RealArt.box(0.39,1.49,0.045,"wood"),root,x,0.85,0.25)
+                place(block(0.025,0.13,0.03,rgb(0.20,0.22,0.20)),root,x<0 ? -0.065:0.065,0.83,0.285)
+            }
+        } else {
+            place(RealArt.box(1.3,0.10,0.76,"wood"),root,0,0.77,0)
+            for x:Float in [-0.53,0.53] {for z:Float in [-0.27,0.27] {place(RealArt.box(0.08,0.72,0.08,"wood"),root,x,0.36,z)}}
+            for x:Float in [-0.9,0.9] {
+                place(RealArt.box(0.35,0.08,0.35,"wood"),root,x,0.43,0)
+                for dx:Float in [-0.12,0.12] {for dz:Float in [-0.12,0.12] {place(RealArt.box(0.055,0.40,0.055,"wood"),root,x+dx,0.20,dz)}}
+            }
+        }
+        let flattened=root.flattenedClone();templates[kind]=flattened;return flattened.clone()
+    }
+}
+
 extension Battle {
+    private var nearestDoor:WorldDoor? {
+        doors.filter{($0.center-player.p).length<2.6}.min{($0.center-player.p).length<($1.center-player.p).length}
+    }
+    var interactionText:String {
+        guard let door=nearestDoor else{return ""}
+        return door.isOpen ? "ĐÓNG CỬA":"MỞ CỬA"
+    }
+    func interact() {
+        guard result==nil,let door=nearestDoor else{return}
+        let occupied=[player.p]+bots.filter{$0.alive}.map{$0.p}
+        if door.toggle(occupied:occupied) {show(door.isOpen ? "Đã mở cửa":"Đã đóng cửa")}
+        else {show("Có người chắn cửa")}
+    }
+    // Called only by CI; exercises both collision states and the close guard.
+    func testDoorFlow()->Bool {
+        guard let door=doors.first,door.isOpen else{return false}
+        guard door.toggle(occupied:[],animated:false),!door.isOpen,door.collider != nil,door.blocks(door.center,0.43) else{return false}
+        guard door.toggle(occupied:[],animated:false),door.isOpen,door.collider==nil,!door.blocks(door.center,0.43) else{return false}
+        guard !door.toggle(occupied:[door.center],animated:false),door.isOpen else{return false}
+        return true
+    }
+    private func architectureStart()->Set<ObjectIdentifier> {Set(world.childNodes.map{ObjectIdentifier($0)})}
+    private func finishArchitecture(_ before:Set<ObjectIdentifier>,at center:P,farSize:P?=nil,height:Float=3.4) {
+        let nodes=world.childNodes.filter{!before.contains(ObjectIdentifier($0)) && !($0.name?.hasPrefix("door/") ?? false)}
+        guard !nodes.isEmpty else{return}
+        let baseY=WorldHeight.at(center),group=SCNNode();group.position=SCNVector3(center.x,baseY,center.z)
+        for n in nodes {
+            let p=n.position;n.removeFromParentNode()
+            n.position=SCNVector3(p.x-center.x,p.y-baseY,p.z-center.z);group.addChildNode(n)
+        }
+        let finished=group.flattenedClone();finished.name="village/architecture"
+        if let size=farSize,let geometry=finished.geometry {
+            let proxy=SCNNode()
+            place(RealArt.box(CGFloat(size.x),CGFloat(height),CGFloat(size.z),"plaster"),proxy,0,height/2-baseY,0)
+            place(RealArt.box(CGFloat(size.x+0.5),0.18,CGFloat(size.z+0.5),"roof"),proxy,0,height+0.09-baseY,0)
+            if let low=proxy.flattenedClone().geometry {geometry.levelsOfDetail=[SCNLevelOfDetail(geometry:low,worldSpaceDistance:88)]}
+        }
+        world.addChildNode(finished);scenery.append(finished)
+    }
+    private func furnish(_ key:String,fallback:String,x:Float,z:Float,yaw:Float=0) {
+        let n=RealArt.prop(key) ?? VillageFurniture.node(fallback)
+        n.eulerAngles.y=yaw;place(n,world,x,0.075,z)
+        let b=n.boundingBox
+        let w=max(0.4,b.max.x-b.min.x),l=max(0.35,b.max.z-b.min.z),h=max(0.4,b.max.y-b.min.y)
+        let swapped=abs(sin(yaw))>0.7
+        obstacles.append(Obstacle(center:P(x:x,z:z),half:P(x:(swapped ? l:w)/2,z:(swapped ? w:l)/2),height:h,baseY:0.075-WorldHeight.at(P(x:x,z:z))))
+    }
+
     func ground(_ w:CGFloat,_ l:CGFloat,_ x:Float,_ z:Float,_ y:Float,_ material:String,tile:CGFloat=3) {
         let plane=SCNPlane(width:w,height:l)
         plane.materials=[RealArt.surface(material,u:w/tile,v:l/tile)]
@@ -11,7 +138,7 @@ extension Battle {
     }
     func wall(_ w:Float,_ h:Float,_ d:Float,_ x:Float,_ y:Float,_ z:Float,_ material:String,collide:Bool=true) {
         place(RealArt.box(CGFloat(w),CGFloat(h),CGFloat(d),material),world,x,y,z)
-        if collide { obstacle(P(x:x,z:z),w,d,h) }
+        if collide {let p=P(x:x,z:z);obstacles.append(Obstacle(center:p,half:P(x:w/2,z:d/2),height:h,baseY:y-h/2-WorldHeight.at(p)))}
     }
     func makeMap() {
         // A continuous 768m terrain mesh now provides all soil and road surfaces.
@@ -74,6 +201,7 @@ extension Battle {
         grassPatch()
     }
     func warehouse(x:Float,z:Float) {
+        let batch=architectureStart()
         ground(17,12,x,z,0.055,"plaster")
         wall(17,4.5,0.24,x,2.25,z-6,"brick")
         for side:Float in [-1,1] {
@@ -84,6 +212,7 @@ extension Battle {
         wall(17.5,0.22,12.5,x,4.62,z,"roof",collide:false)
         for dx:Float in [-5,4] {for dz:Float in [-3,0,3] {wall(1.6,1.5,1.6,x+dx,0.75,z+dz,"wood")}}
         rooms.append(Obstacle(center:P(x:x,z:z),half:P(x:8.5,z:6),height:4.5))
+        finishArchitecture(batch,at:P(x:x,z:z),farSize:P(x:17,z:12),height:4.5)
         lootHouse(P(x:x,z:z),variant:2)
         lootHouse(P(x:x+2,z:z-3),variant:5)
     }
@@ -123,6 +252,7 @@ extension Battle {
     }
 
     func house(x:Float,z:Float,large:Bool,variant:Int) {
+        let batch=architectureStart()
         let w:Float=large ? 8.6 : 6.5,l:Float=large ? 7.2 : 5.8,h:Float=large ? 3.7 : 3.1
         let material=variant%4==0 ? "brick" : "plaster"
         let front=z+l/2,back=z-l/2,t:Float=0.23,door:Float=1.45
@@ -130,7 +260,7 @@ extension Battle {
         wall(t,h,l,x-w/2,h/2, z,material)
         wall(t,h,l,x+w/2,h/2, z,material)
         wall(w,h,t,x,h/2,back,material)
-        // Open central doorway; front wings have real window apertures.
+        // Hinged central door; front wings retain real window apertures.
         let wing=(w-door)/2
         for side:Float in [-1,1] {
             let center=x+side*(door/2+wing/2)
@@ -144,6 +274,8 @@ extension Battle {
             wall(wing,0.11,0.34,center,2.19,front,"wood",collide:false)
             wall(0.09,1.18,0.30,center,1.62,front,"wood",collide:false)
         }
+        for side:Float in [-1,1] {wall(0.10,2.22,0.30,x+side*(door/2+0.015),1.18,front,"wood",collide:false)}
+        let entry=WorldDoor(x:x,z:front,width:door);world.addChildNode(entry.node);doors.append(entry);scenery.append(entry.node)
         // Small over-door beam is above head height: no ground collision.
         wall(door,h-2.20,t,x,2.20+(h-2.20)/2,front,material,collide:false)
         if variant%5==0 {
@@ -169,8 +301,20 @@ extension Battle {
         if large {
             wall(0.17,2.7,l*0.56,x+0.7,1.35,back+l*0.28,"plaster")
         }
-        wall(1.0,0.75,0.72,x-w*0.30,0.375,back+0.7,"wood")
-        wall(0.66,1.58,0.48,x+w*0.30,0.79,back+0.4,"wood")
+        // Furnish the rear half and keep a clear path from the door to loot.
+        if large && variant%3==0 {
+            furnish("furniture_sofa",fallback:"bed",x:x-w*0.29,z:back+1.13)
+        } else {
+            furnish("missing_bed",fallback:"bed",x:x-w*0.29,z:back+1.18)
+        }
+        furnish("missing_cabinet",fallback:"cabinet",x:x+w*0.30,z:back+0.38)
+        if large && variant%2==0 {
+            furnish("furniture_table",fallback:"table",x:x+w*0.26,z:z+0.30)
+        }
+        // Continuous skirting and a shallow threshold give interiors scale.
+        wall(w-0.3,0.13,0.06,x,0.14,back+0.15,"wood",collide:false)
+        for side:Float in [-1,1] {wall(0.06,0.13,l-0.3,x+side*(w/2-0.14),0.14,z,"wood",collide:false)}
+        wall(door+0.10,0.05,0.38,x,0.08,front,"plaster",collide:false)
         rooms.append(Obstacle(center:P(x:x,z:z),half:P(x:w/2,z:l/2),height:h))
         if let jar=RealArt.prop("jar") {place(jar,world,x-w*0.40,0,front+1.0)}
         if variant%3==0,let fence=RealArt.prop("fence") {place(fence,world,x+w*0.55,0,front+2.5);obstacle(P(x:x+w*0.55,z:front+2.5),3.8,0.30,1.3)}
@@ -182,9 +326,11 @@ extension Battle {
             wall(0.38,1.10,0.30,x+side*(door/2+0.18),0.55,front,"plaster",collide:false)
         }
         wall(1.25,0.09,0.65,x-w*0.28,1.12,z-0.5,"wood",collide:false)
+        finishArchitecture(batch,at:P(x:x,z:z),farSize:P(x:w,z:l),height:h)
         lootHouse(P(x:x-0.65,z:z+0.4),variant:variant)
     }
     func communalHouse(x:Float,z:Float) {
+        let batch=architectureStart()
         ground(13,10,x,z,0.10,"plaster")
         wall(11,3.4,0.30,x,1.7,z-4,"brick")
         for side:Float in [-1,1] { wall(0.3,3.4,8,x+side*5.5,1.7,z,"brick") }
@@ -192,6 +338,7 @@ extension Battle {
         place(roof(w:13,l:10,h:2.1),world,x,3.55,z)
         for dx:Float in [-4,4] { wall(2.0,1,0.75,x+dx,0.5,z-2,"wood") }
         rooms.append(Obstacle(center:P(x:x,z:z),half:P(x:5.5,z:4),height:3.5))
+        finishArchitecture(batch,at:P(x:x,z:z),farSize:P(x:13,z:10),height:3.5)
     }
     func paddy(x:Float,z:Float) {
         ground(15,18,x,z,0.015,"earth",tile:3)
@@ -294,6 +441,7 @@ extension Battle {
         plane.materials=[m];place(SCNNode(geometry:plane),world,x,2.15,z)
     }
     func market(x:Float,z:Float) {
+        let batch=architectureStart()
         ground(17,10,x,z,0.06,"plaster",tile:2)
         for i in 0..<4 {
             let xx=x+Float(i-2)*3.8
@@ -304,5 +452,6 @@ extension Battle {
             }}
             wall(2.7,0.87,1.14,xx,0.435,z,"wood")
         }
+        finishArchitecture(batch,at:P(x:x,z:z))
     }
 }
